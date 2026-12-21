@@ -266,6 +266,13 @@ fi
 python3 "$ROOT/scripts/fsmeta.py" "$T" "$CFG" $PORT_FS_PARTS
 
 # 4f. Kiểm tra an toàn: không được có thay đổi làm yếu bảo mật
+# khoá ADB cài sẵn từ máy nguồn: bỏ đi (máy phải tự xác nhận khoá ADB như thường)
+while IFS= read -r f; do
+  log "  xoá khoá ADB cài sẵn: ${f#"$T"/}"; rm -f "$f"
+  rel="${f#"$T"/}"; part="${rel%%/*}"
+  sed -i "\#^${rel} #d" "$T/config/${part}_fs_config" 2>/dev/null || true
+  sed -i "\#^/${rel//./\\.} #d" "$T/config/${part}_file_contexts" 2>/dev/null || true
+done < <(find "$T" -name adb_keys \( -type f -o -type l \))
 python3 "$ROOT/scripts/safety_check.py" "$T"
 
 # ------------------------------------------------------------ 5. đóng gói EROFS
