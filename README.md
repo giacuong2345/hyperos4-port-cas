@@ -67,7 +67,7 @@ adb shell su -c sh /data/local/tmp/collect_device_info.sh
 Script chỉ đọc thông tin, không ghi gì vào máy.
 
 ## Chọn ROM nguồn
-- Nên dùng máy **Snapdragon** đã có HyperOS 4 chính thức. Bản port cho thyme (cùng chip SM8250) dùng **Xiaomi 18 Pro Max (`madrid`)**; bản port cho venus dùng **Xiaomi 15 Pro (`haotian`)**.
+- Nên dùng máy **Snapdragon** đã có HyperOS 4 chính thức. Bản port cho thyme (cùng chip SM8250) dùng **Xiaomi 18 Pro Max (`madrid`)**. Bản build mặc định dùng **Xiaomi 15 (`dada`) Global** (Snapdragon 8 Elite), OTA đầy đủ `OS4.0.2.0.XOCMIXM`. Tránh các máy dùng chip XRING của Xiaomi.
 - Nhập link OTA đầy đủ (full OTA, có `payload.bin`), không dùng OTA gia tăng.
 
 ## Điểm chưa kiểm chứng
