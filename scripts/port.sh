@@ -168,7 +168,7 @@ if [ -n "${KERNEL_ZIP:-}" ]; then
     [ "$(stat -c %s "$dtbo")" -le "$osz" ] || die "dtbo mới lớn hơn phân vùng dtbo"
     rm -f "$WORK/flash/dtbo.img"; cp "$dtbo" "$WORK/flash/dtbo.img"; truncate -s "$osz" "$WORK/flash/dtbo.img"
   fi
-  KERNEL_VER="$(strings "$img" | grep -m1 -oE 'Linux version [^ ]+' | cut -d' ' -f3 || true)"
+  KERNEL_VER="$(strings "$img" | grep -m1 -oE 'Linux version [0-9][^ ]*' | cut -d' ' -f3 || true)"
   log "  kernel: ${KERNEL_VER:-?}"
   rm -rf "$K" "$WORK/dl/kernel.zip"
 fi
@@ -191,8 +191,12 @@ CFG="$T/config"   # extract.erofs ghi <part>_fs_config và <part>_file_contexts 
 
 # ------------------------------------------------------------- 4. vá cho cas
 log "4/7 Vá"
-DONOR="$(grep -m1 -h '^ro.product.system.device=' "$T"/system/system/build.prop | cut -d= -f2 || true)"
-[ -n "$DONOR" ] || DONOR="$(grep -m1 -h '^ro.product.product.device=' "$T"/product/etc/build.prop | cut -d= -f2)"
+# system là ảnh chung "missi" của Xiaomi (giữ nguyên); tên máy thật nằm ở
+# product/mi_ext
+DONOR="$(grep -m1 -h -E '^ro\.product\.(product|mi_ext)\.device=' "$T"/product/etc/build.prop "$T"/mi_ext/etc/build.prop 2>/dev/null | cut -d= -f2 || true)"
+[ -n "$DONOR" ] || DONOR="$(grep -m1 -h '^ro.product.system.device=' "$T"/system/system/build.prop | cut -d= -f2)"
+VER="$(grep -m1 -h -E '^ro\.mi\.os\.version\.incremental=' "$T"/product/etc/build.prop "$T"/system/system/build.prop "$T"/mi_ext/etc/build.prop 2>/dev/null | cut -d= -f2 || true)"
+[ -n "$VER" ] || VER="$(grep -m1 -h '^ro.build.version.incremental=' "$T"/system/system/build.prop | cut -d= -f2 || true)"
 log "  máy nguồn: $DONOR -> $DEVICE"
 
 # 4-0. Gộp mi_ext khi cas không có phân vùng này.
@@ -310,7 +314,6 @@ lpmake "${args[@]}" --sparse --output "$WORK/super.img"
 # Trình cài đặt: recovery/source (MIT, xem recovery/NOTICE.txt).
 log "7/7 Đóng gói zip TWRP"
 for p in $EROFS_PARTITIONS $EXT4_PARTITIONS; do rm -f "$WORK/img/$p.img"; done
-VER="$(grep -m1 -h '^ro.mi.os.version.incremental=' "$T"/product/etc/build.prop "$T"/system/system/build.prop "$T"/mi_ext/etc/build.prop 2>/dev/null | cut -d= -f2 || true)"
 NAME="HyperOS4_${VER:-unknown}_${DEVICE}_$(date +%Y%m%d)"
 PKG="$WORK/pkg"; rm -rf "$PKG"; mkdir -p "$PKG/images" "$PKG/META-INF/com/google/android"
 mv "$WORK/super.img" "$PKG/images/super.img"
