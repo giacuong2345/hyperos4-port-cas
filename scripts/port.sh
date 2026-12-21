@@ -191,10 +191,13 @@ CFG="$T/config"   # extract.erofs ghi <part>_fs_config và <part>_file_contexts 
 
 # ------------------------------------------------------------- 4. vá cho cas
 log "4/7 Vá"
-# system là ảnh chung "missi" của Xiaomi (giữ nguyên); tên máy thật nằm ở
-# product/mi_ext
-DONOR="$(grep -m1 -h -E '^ro\.product\.(product|mi_ext)\.device=' "$T"/product/etc/build.prop "$T"/mi_ext/etc/build.prop 2>/dev/null | cut -d= -f2 || true)"
-[ -n "$DONOR" ] || DONOR="$(grep -m1 -h '^ro.product.system.device=' "$T"/system/system/build.prop | cut -d= -f2)"
+# system/product là ảnh chung của Xiaomi (missi, miproduct...): giữ nguyên.
+# Tên máy thật (vd. dada) nằm trong mi_ext hoặc mod_device.
+PROPS=("$T"/mi_ext/etc/build.prop "$T"/product/etc/build.prop "$T"/system_ext/etc/build.prop "$T"/system/system/build.prop)
+DONOR="$(grep -h -E '^ro\.product\.([a-z_]+\.)?device=' "${PROPS[@]}" 2>/dev/null | cut -d= -f2 \
+  | grep -vxE 'missi.*|miproduct.*|mi_ext.*|qssi.*|generic.*|mainline.*' | head -1 || true)"
+[ -n "$DONOR" ] || DONOR="$(grep -h -m1 '^ro.product.mod_device=' "${PROPS[@]}" 2>/dev/null | head -1 | cut -d= -f2 | cut -d_ -f1 || true)"
+[ -n "$DONOR" ] || die "không xác định được tên máy nguồn"
 VER="$(grep -m1 -h -E '^ro\.mi\.os\.version\.incremental=' "$T"/product/etc/build.prop "$T"/system/system/build.prop "$T"/mi_ext/etc/build.prop 2>/dev/null | cut -d= -f2 || true)"
 [ -n "$VER" ] || VER="$(grep -m1 -h '^ro.build.version.incremental=' "$T"/system/system/build.prop | cut -d= -f2 || true)"
 log "  máy nguồn: $DONOR -> $DEVICE"
@@ -230,6 +233,8 @@ for f in "$T"/system/system/build.prop "$T"/system_ext/etc/build.prop \
          "$T"/product/etc/build.prop "$T"/mi_ext/etc/build.prop; do
   [ -f "$f" ] || continue
   sed -i -E "s/^(ro\.product\.[a-z_]+\.(device|name)|ro\.build\.product|ro\.product\.board)=.*${DONOR}.*/\1=${DEVICE}/" "$f"
+  sed -i -E "s/^(ro\.product\.mod_device)=${DONOR}/\1=${DEVICE}/" "$f"
+  grep -h -E "^(ro\.product\.[a-z_]*\.?(device|name)|ro\.product\.mod_device)=" "$f" | sed 's/^/    /' || true
 done
 
 # 4b. VNDK apex: vendor cũ của cas cần VNDK đúng phiên bản; Android 15+ đã bỏ
