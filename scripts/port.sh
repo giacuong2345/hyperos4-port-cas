@@ -85,8 +85,13 @@ get_images() {
 }
 log "2/7 Lấy phân vùng: nguồn ($PORT_PARTITIONS), gốc ($BASE_PARTITIONS system_ext product)"
 get_images "$WORK/dl/port.zip" "$WORK/port" $PORT_PARTITIONS
+rm -f "$WORK/dl/port.zip"            # tiết kiệm ổ đĩa
 # system_ext/product của ROM gốc chỉ dùng để lấy VNDK apex và file riêng của cas
 get_images "$WORK/dl/base.zip" "$WORK/base" $BASE_PARTITIONS system_ext product '?mi_ext'
+rm -f "$WORK/dl/base.zip"
+if [ -f "$WORK/base/super.raw" ]; then
+  BASE_SUPER_SIZE="$(stat -c %s "$WORK/base/super.raw")"; rm -f "$WORK/base/super.raw"
+fi
 
 # mi_ext: bảng phân vùng gốc của cas không có. Chỉ giữ thành phân vùng riêng
 # khi ROM gốc cũng có mi_ext (tức vendor/fstab của nó đã mount mi_ext).
@@ -110,10 +115,10 @@ extract_part() { # <img> <thư mục ra>
   (cd "$2" && extract.erofs -i "$1" -x -T"$(nproc)" >/dev/null)
 }
 log "3/7 Giải nén"
-for p in $PORT_PARTITIONS; do extract_part "$WORK/port/$p.img" "$WORK/tree"; done
+for p in $PORT_PARTITIONS; do extract_part "$WORK/port/$p.img" "$WORK/tree"; rm -f "$WORK/port/$p.img"; done
 mkdir -p "$WORK/basetree"
 for p in system_ext product; do
-  if is_erofs "$WORK/base/$p.img"; then extract_part "$WORK/base/$p.img" "$WORK/basetree"
+  if is_erofs "$WORK/base/$p.img"; then extract_part "$WORK/base/$p.img" "$WORK/basetree"; rm -f "$WORK/base/$p.img"
   else log "  (bỏ qua $p của ROM gốc: không phải EROFS)"; fi
 done
 T="$WORK/tree"; B="$WORK/basetree"
@@ -205,14 +210,15 @@ for p in $EROFS_PARTITIONS; do
     --fs-config-file "$CFG/${p}_fs_config" --file-contexts "$CFG/${p}_file_contexts" \
     "$WORK/img/$p.img" "$T/$p" >/dev/null
   log "  $p.img $(du -h "$WORK/img/$p.img" | cut -f1)"
+  rm -rf "${T:?}/$p"
 done
 for p in $EXT4_PARTITIONS; do cp "$WORK/base/$p.img" "$WORK/img/$p.img"; done
 
 # ---------------------------------------------------------------- 6. super.img
 log "6/7 Tạo super.img"
 if [ "$SUPER_SIZE" = auto ]; then
-  [ -f "$WORK/base/super.raw" ] || die "SUPER_SIZE=auto nhưng ROM gốc không có super.img: điền SUPER_SIZE trong devices/$DEVICE/device.conf"
-  SUPER_SIZE="$(stat -c %s "$WORK/base/super.raw")"
+  [ -n "${BASE_SUPER_SIZE:-}" ] || die "SUPER_SIZE=auto nhưng ROM gốc không có super.img: điền SUPER_SIZE trong devices/$DEVICE/device.conf"
+  SUPER_SIZE="$BASE_SUPER_SIZE"
 fi
 GROUP_SIZE=$(( SUPER_SIZE - 4*1024*1024 ))
 args=(--metadata-size 65536 --super-name super --metadata-slots "$SUPER_METADATA_SLOTS"

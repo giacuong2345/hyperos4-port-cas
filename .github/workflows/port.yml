@@ -26,9 +26,16 @@ jobs:
 
       - name: Giải phóng ổ đĩa
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
+            /usr/local/share/boost /usr/local/graalvm /usr/local/share/powershell /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/share/swift
           sudo docker image prune -af >/dev/null || true
-          df -h /
+          sudo swapoff -a && sudo rm -f /mnt/swapfile || true
+          # thư mục làm việc trên ổ có nhiều chỗ trống nhất
+          if [ "$(df --output=avail /mnt | tail -1)" -gt "$(df --output=avail / | tail -1)" ]; then
+            sudo mkdir -p /mnt/w && sudo chown "$USER" /mnt/w && echo "WORKDIR=/mnt/w" >> "$GITHUB_ENV"
+          else echo "WORKDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"; fi
+          df -h / /mnt
 
       - name: Cài gói hệ thống
         run: |
@@ -43,7 +50,10 @@ jobs:
           BASE_ROM: ${{ inputs.base_rom_url }}
           PORT_ROM: ${{ inputs.port_rom_url }}
           SUPER_SIZE_OVERRIDE: ${{ inputs.super_size }}
-        run: bash scripts/port.sh
+        run: |
+          export WORK="$WORKDIR/work" OUT="$GITHUB_WORKSPACE/out"
+          ( while sleep 120; do df -h --output=avail,target / /mnt | tail -2 | tr '\n' ' '; echo; done ) &
+          bash scripts/port.sh
 
       - name: Tải lên kết quả
         uses: actions/upload-artifact@v4
