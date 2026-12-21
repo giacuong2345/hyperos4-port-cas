@@ -46,7 +46,19 @@ fetch() { # <nguồn> <đích>
   esac
 }
 log "1/7 Tải ROM"
-fetch "$BASE_ROM" "$WORK/dl/base.zip"
+# CACHE_DIR: nếu đặt, phần lấy từ ROM gốc (vendor, odm, boot...) được giữ lại
+# theo URL/đường dẫn ROM gốc; lần sau dùng lại, khỏi tải 5-6 GB.
+BASE_KEY="$(printf '%s' "$BASE_ROM" | sha256sum | cut -c1-16)"
+BASE_CACHE=""
+if [ -n "${CACHE_DIR:-}" ]; then
+  BASE_CACHE="$CACHE_DIR/base-$BASE_KEY"
+  [ -f "$BASE_CACHE/.done" ] || { rm -rf "$CACHE_DIR"/base-*; BASE_CACHE_MISS=1; }
+fi
+if [ -n "$BASE_CACHE" ] && [ -z "${BASE_CACHE_MISS:-}" ]; then
+  log "  ROM gốc: dùng cache $BASE_KEY"
+else
+  fetch "$BASE_ROM" "$WORK/dl/base.zip"
+fi
 fetch "$PORT_ROM" "$WORK/dl/port.zip"
 
 # ------------------------------------------------- 2. lấy ảnh phân vùng (.img)
@@ -86,6 +98,11 @@ get_images() {
 log "2/7 Lấy phân vùng: nguồn ($PORT_PARTITIONS), gốc ($BASE_PARTITIONS system_ext product)"
 get_images "$WORK/dl/port.zip" "$WORK/port" $PORT_PARTITIONS
 rm -f "$WORK/dl/port.zip"            # tiết kiệm ổ đĩa
+if [ -n "$BASE_CACHE" ] && [ -z "${BASE_CACHE_MISS:-}" ]; then
+  rm -rf "$WORK/base"; mv "$BASE_CACHE/base" "$WORK/base"; mv "$BASE_CACHE/flash" "$WORK/flash"
+  BASE_SUPER_SIZE="$(cat "$BASE_CACHE/super_size" 2>/dev/null || true)"
+  rm -rf "$BASE_CACHE"   # đã chuyển sang WORK; bước cuối sẽ ghi lại
+else
 # system_ext/product của ROM gốc chỉ dùng để lấy VNDK apex và file riêng của cas
 get_images "$WORK/dl/base.zip" "$WORK/base" $BASE_PARTITIONS system_ext product '?mi_ext'
 # boot/dtbo/vbmeta của ROM gốc: đưa nguyên vào gói TWRP (giống trạng thái
@@ -99,6 +116,7 @@ done
 rm -f "$WORK/dl/base.zip"
 if [ -f "$WORK/base/super.raw" ]; then
   BASE_SUPER_SIZE="$(stat -c %s "$WORK/base/super.raw")"; rm -f "$WORK/base/super.raw"
+fi
 fi
 
 # mi_ext: bảng phân vùng gốc của cas không có. Chỉ giữ thành phân vùng riêng
@@ -114,6 +132,14 @@ if [ "$MI_EXT_SEPARATE" = 0 ]; then
   log "  mi_ext: ROM gốc không có -> sẽ gộp vào product/system/system_ext"
 else
   log "  mi_ext: giữ thành phân vùng riêng"
+fi
+
+# lưu cache bằng hard link (không tốn thêm chỗ); các bước sau chỉ xoá/thay
+# file chứ không ghi đè tại chỗ nên cache không bị đổi
+if [ -n "$BASE_CACHE" ]; then
+  mkdir -p "$BASE_CACHE"
+  cp -al "$WORK/base" "$BASE_CACHE/base"; cp -al "$WORK/flash" "$BASE_CACHE/flash"
+  echo "${BASE_SUPER_SIZE:-}" > "$BASE_CACHE/super_size"; touch "$BASE_CACHE/.done"
 fi
 
 # ------------------------------------------- 2b. thay kernel Streak vào boot
@@ -140,7 +166,7 @@ if [ -n "${KERNEL_ZIP:-}" ]; then
   if [ -f "$dtbo" ]; then
     osz=$(stat -c %s "$WORK/flash/dtbo.img")
     [ "$(stat -c %s "$dtbo")" -le "$osz" ] || die "dtbo mới lớn hơn phân vùng dtbo"
-    cp "$dtbo" "$WORK/flash/dtbo.img"; truncate -s "$osz" "$WORK/flash/dtbo.img"
+    rm -f "$WORK/flash/dtbo.img"; cp "$dtbo" "$WORK/flash/dtbo.img"; truncate -s "$osz" "$WORK/flash/dtbo.img"
   fi
   KERNEL_VER="$(strings "$img" | grep -m1 -oE 'Linux version [^ ]+' | cut -d' ' -f3 || true)"
   log "  kernel: ${KERNEL_VER:-?}"

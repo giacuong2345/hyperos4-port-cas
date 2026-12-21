@@ -46,8 +46,33 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends aria2 zstd zip unzip file python3 binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
+      - name: Cache công cụ Android
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: tools-${{ hashFiles('tools/setup_tools.sh') }}
+
       - name: Cài công cụ Android
+        if: steps.tools.outputs.cache-hit != 'true'
         run: bash tools/setup_tools.sh
+
+      - name: Khoá cache ROM gốc
+        id: basekey
+        env:
+          BASE_ROM: ${{ inputs.base_rom_url }}
+        run: |
+          echo "k=$(printf '%s' "$BASE_ROM" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          mkdir -p "$WORKDIR/cache"
+
+      # vendor/odm/system_ext/product/boot... đã giải nén của ROM gốc (~vài GB).
+      # Đổi base_rom_url là tự tạo cache mới.
+      - name: Cache ROM gốc
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WORKDIR }}/cache
+          key: base-${{ steps.basekey.outputs.k }}-${{ hashFiles('scripts/port.sh', 'devices/cas/device.conf') }}
+          restore-keys: base-${{ steps.basekey.outputs.k }}-
 
       - name: Tải kernel Streak
         if: inputs.kernel_run_id != 'none'
@@ -71,7 +96,7 @@ jobs:
           PORT_ROM: ${{ inputs.port_rom_url }}
           SUPER_SIZE_OVERRIDE: ${{ inputs.super_size }}
         run: |
-          export WORK="$WORKDIR/work" OUT="$GITHUB_WORKSPACE/out"
+          export CACHE_DIR="$WORKDIR/cache" WORK="$WORKDIR/work" OUT="$GITHUB_WORKSPACE/out"
           ( while sleep 120; do df -h --output=avail,target / /mnt | tail -2 | tr '\n' ' '; echo; done ) &
           bash scripts/port.sh
 
