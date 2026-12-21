@@ -1,0 +1,54 @@
+name: Port HyperOS 4 -> cas
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_rom_url:
+        description: 'ROM gốc đang chạy được trên cas (zip có payload.bin, super.img hoặc vendor.img/odm.img)'
+        required: true
+      port_rom_url:
+        description: 'OTA HyperOS 4 của máy nguồn (zip có payload.bin)'
+        required: true
+      super_size:
+        description: 'Kích thước super (byte). Để trống = dùng devices/cas/device.conf'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  port:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Giải phóng ổ đĩa
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af >/dev/null || true
+          df -h /
+
+      - name: Cài gói hệ thống
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends aria2 zstd zip unzip file python3
+
+      - name: Cài công cụ Android
+        run: bash tools/setup_tools.sh
+
+      - name: Port
+        env:
+          BASE_ROM: ${{ inputs.base_rom_url }}
+          PORT_ROM: ${{ inputs.port_rom_url }}
+          SUPER_SIZE_OVERRIDE: ${{ inputs.super_size }}
+        run: bash scripts/port.sh
+
+      - name: Tải lên kết quả
+        uses: actions/upload-artifact@v4
+        with:
+          name: hyperos4-cas-${{ github.run_id }}
+          path: out/
+          compression-level: 0
+          retention-days: 14
