@@ -6,8 +6,8 @@
 #   PORT_ROM  : OTA HyperOS 4 của máy nguồn (zip có payload.bin).
 #               Lấy system, system_ext, product, mi_ext từ đây.
 #
-# Đầu ra: out/<tên>/ gồm super.img (sparse) + flash_fastboot.sh + SHA256SUMS.
-# Không đụng boot/kernel: máy giữ kernel Streak đang chạy.
+# Đầu ra: out/HyperOS4_<phiên bản>_cas_<ngày>.zip, flash qua TWRP, cài đè được.
+# boot = boot của ROM gốc, thay kernel Streak nếu có KERNEL_ZIP.
 #
 # Nguyên tắc an toàn (cố ý, không có tuỳ chọn tắt):
 #   - không sửa fstab/mã hoá, không tắt AVB/vbmeta, không bỏ kiểm tra chữ ký APK,
@@ -31,7 +31,7 @@ log()  { printf '\n\033[1;36m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*"; }
 die()  { printf '\033[1;31m[LOI]\033[0m %s\n' "$*" >&2; exit 1; }
 need() { for t in "$@"; do command -v "$t" >/dev/null || die "thiếu công cụ: $t"; done; }
 
-need payload-dumper-go extract.erofs mkfs.erofs lpmake lpunpack simg2img img2simg unzip python3
+need payload-dumper-go extract.erofs mkfs.erofs lpmake lpunpack simg2img img2simg unzip zip python3 aarch64-linux-gnu-gcc
 
 rm -rf "$WORK"; mkdir -p "$WORK"/{dl,base,port,tree,img} "$OUT"
 
@@ -88,6 +88,14 @@ get_images "$WORK/dl/port.zip" "$WORK/port" $PORT_PARTITIONS
 rm -f "$WORK/dl/port.zip"            # tiết kiệm ổ đĩa
 # system_ext/product của ROM gốc chỉ dùng để lấy VNDK apex và file riêng của cas
 get_images "$WORK/dl/base.zip" "$WORK/base" $BASE_PARTITIONS system_ext product '?mi_ext'
+# boot/dtbo/vbmeta của ROM gốc: đưa nguyên vào gói TWRP (giống trạng thái
+# máy đang chạy). boot sẽ được thay kernel nếu có KERNEL_ZIP.
+mkdir -p "$WORK/flash"
+for p in boot dtbo vbmeta vbmeta_system; do
+  f="$(unzip -Z1 "$WORK/dl/base.zip" | grep -E "(^|/)$p\.img$" | head -1 || true)"
+  [ -n "$f" ] || die "ROM gốc thiếu $p.img (cần cho gói TWRP)"
+  unzip -q -o -j "$WORK/dl/base.zip" "$f" -d "$WORK/flash"
+done
 rm -f "$WORK/dl/base.zip"
 if [ -f "$WORK/base/super.raw" ]; then
   BASE_SUPER_SIZE="$(stat -c %s "$WORK/base/super.raw")"; rm -f "$WORK/base/super.raw"
@@ -106,6 +114,37 @@ if [ "$MI_EXT_SEPARATE" = 0 ]; then
   log "  mi_ext: ROM gốc không có -> sẽ gộp vào product/system/system_ext"
 else
   log "  mi_ext: giữ thành phân vùng riêng"
+fi
+
+# ------------------------------------------- 2b. thay kernel Streak vào boot
+# KERNEL_ZIP: gói AnyKernel3 của kernel Streak (có kernels/<os>/Image, dtb,
+# dtbo.img). Không đặt thì giữ nguyên boot/dtbo của ROM gốc.
+if [ -n "${KERNEL_ZIP:-}" ]; then
+  log "  thay kernel từ $(basename "$KERNEL_ZIP")"
+  need magiskboot
+  fetch "$KERNEL_ZIP" "$WORK/dl/kernel.zip"
+  K="$WORK/kernel"; mkdir -p "$K/ak" "$K/boot"
+  unzip -q -o "$WORK/dl/kernel.zip" -d "$K/ak"
+  img="$(find "$K/ak/kernels" -name Image -type f | head -1)"
+  dtb="$(dirname "$img")/dtb"; dtbo="$(dirname "$img")/dtbo.img"
+  [ -f "$img" ] || die "gói kernel không có kernels/*/Image"
+  ( cd "$K/boot" && magiskboot unpack -h "$WORK/flash/boot.img" >/dev/null 2>&1 ) || die "magiskboot không mở được boot.img"
+  cp "$img" "$K/boot/kernel"
+  [ -f "$dtb" ] && cp "$dtb" "$K/boot/dtb"
+  ( cd "$K/boot" && magiskboot repack "$WORK/flash/boot.img" new-boot.img >/dev/null 2>&1 ) || die "magiskboot không đóng gói lại được boot.img"
+  # boot phải giữ đúng kích thước phân vùng (128 MiB): đệm số 0 cho đủ
+  bsz=$(stat -c %s "$WORK/flash/boot.img")
+  [ "$(stat -c %s "$K/boot/new-boot.img")" -le "$bsz" ] || die "boot mới lớn hơn phân vùng boot"
+  truncate -s "$bsz" "$K/boot/new-boot.img"
+  mv "$K/boot/new-boot.img" "$WORK/flash/boot.img"
+  if [ -f "$dtbo" ]; then
+    osz=$(stat -c %s "$WORK/flash/dtbo.img")
+    [ "$(stat -c %s "$dtbo")" -le "$osz" ] || die "dtbo mới lớn hơn phân vùng dtbo"
+    cp "$dtbo" "$WORK/flash/dtbo.img"; truncate -s "$osz" "$WORK/flash/dtbo.img"
+  fi
+  KERNEL_VER="$(strings "$img" | grep -m1 -oE 'Linux version [^ ]+' | cut -d' ' -f3 || true)"
+  log "  kernel: ${KERNEL_VER:-?}"
+  rm -rf "$K" "$WORK/dl/kernel.zip"
 fi
 
 # ----------------------------------------------------------- 3. giải nén EROFS
@@ -234,12 +273,41 @@ log "  tổng $((total/1048576)) MiB / nhóm $((GROUP_SIZE/1048576)) MiB"
 lpmake "${args[@]}" --sparse --output "$WORK/super.img"
 
 # ---------------------------------------------------------------- 7. đóng gói
-log "7/7 Đóng gói"
-VER="$(grep -m1 -h '^ro.mi.os.version.incremental=' "$T"/product/etc/build.prop "$T"/system/system/build.prop 2>/dev/null | cut -d= -f2 || true)"
+# Gói zip flash qua TWRP/OrangeFox, cài đè được (không đụng userdata/metadata).
+# Trình cài đặt: recovery/source (MIT, xem recovery/NOTICE.txt).
+log "7/7 Đóng gói zip TWRP"
+for p in $EROFS_PARTITIONS $EXT4_PARTITIONS; do rm -f "$WORK/img/$p.img"; done
+VER="$(grep -m1 -h '^ro.mi.os.version.incremental=' "$T"/product/etc/build.prop "$T"/system/system/build.prop "$T"/mi_ext/etc/build.prop 2>/dev/null | cut -d= -f2 || true)"
 NAME="HyperOS4_${VER:-unknown}_${DEVICE}_$(date +%Y%m%d)"
-PKG="$OUT/$NAME"; mkdir -p "$PKG"
-mv "$WORK/super.img" "$PKG/"
-cp "$ROOT/scripts/flash_fastboot.sh" "$PKG/"
-{ echo "donor=$DONOR"; echo "version=$VER"; echo "super_size=$SUPER_SIZE"; echo "vndk=${VNDK:-none}"; } > "$PKG/port_info.txt"
-(cd "$PKG" && sha256sum super.img > SHA256SUMS)
-log "Xong: $PKG"
+PKG="$WORK/pkg"; rm -rf "$PKG"; mkdir -p "$PKG/images" "$PKG/META-INF/com/google/android"
+mv "$WORK/super.img" "$PKG/images/super.img"
+for p in boot dtbo vbmeta vbmeta_system; do mv "$WORK/flash/$p.img" "$PKG/images/"; done
+
+# image_specs.h cho trình cài đặt: kích thước + SHA-256 từng ảnh
+SRC="$ROOT/recovery/source"
+{
+  echo "/* Sinh tự động bởi scripts/port.sh cho $NAME. */"
+  echo "static const Spec specs[]={"
+  for p in super dtbo vbmeta_system vbmeta boot; do
+    f="$PKG/images/$p.img"; sz=$(stat -c %s "$f"); sha=$(sha256sum "$f" | cut -d' ' -f1)
+    if [ "$p" = super ]; then out=$SUPER_SIZE; sp=1; else out=$sz; sp=0; fi
+    echo " {\"$p\",${sz}ULL,${out}ULL,\"$sha\",$sp},"
+  done
+  echo "};"
+} > "$SRC/image_specs.h"
+sh "$SRC/build.sh" "$WORK/cas-recovery-arm64" >/dev/null 2>&1 || sh "$SRC/build.sh" "$WORK/cas-recovery-arm64"
+python3 "$SRC/pack-entry.py" "$WORK/cas-recovery-arm64" "$PKG/META-INF/com/google/android/update-binary" \
+  "HyperOS 4 ${VER:-?} | Mi 10 Ultra (cas) | donor ${DONOR}"
+echo '#dummy' > "$PKG/META-INF/com/google/android/updater-script"
+rm -f "$SRC/image_specs.h"
+
+cp "$ROOT/recovery/NOTICE.txt" "$PKG/NOTICE.txt"
+{ echo "rom=$NAME"; echo "donor=$DONOR"; echo "version=$VER"; echo "kernel=${KERNEL_VER:-ROM gốc}";
+  echo "super_size=$SUPER_SIZE"; echo "vndk=${VNDK:-none}"; echo "mi_ext=$([ "$MI_EXT_SEPARATE" = 1 ] && echo partition || echo merged)"; } > "$PKG/port_info.txt"
+
+mkdir -p "$OUT"
+# ảnh đã nén sẵn (EROFS/sparse) nên lưu không nén (-0); zip tự dùng ZIP64 khi >4 GB
+(cd "$PKG" && zip -q -r -0 "$OUT/$NAME.zip" META-INF images NOTICE.txt port_info.txt)
+rm -rf "$PKG"
+(cd "$OUT" && sha256sum "$NAME.zip" > "$NAME.zip.sha256")
+log "Xong: $OUT/$NAME.zip ($(du -h "$OUT/$NAME.zip" | cut -f1))"

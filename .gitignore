@@ -3,3 +3,4 @@ out/
 .tools/
 *.img
 *.zip
+recovery/source/image_specs.h

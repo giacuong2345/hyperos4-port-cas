@@ -9,6 +9,10 @@ on:
       port_rom_url:
         description: 'OTA HyperOS 4 của máy nguồn (zip có payload.bin)'
         required: true
+      kernel_run_id:
+        description: 'ID lần build kernel Streak (repo android_kernel_xiaomi_hyperos3). Để trống = bản build thành công mới nhất; "none" = giữ kernel của ROM gốc'
+        required: false
+        default: ''
       super_size:
         description: 'Kích thước super (byte). Để trống = dùng devices/cas/device.conf'
         required: false
@@ -40,10 +44,26 @@ jobs:
       - name: Cài gói hệ thống
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends aria2 zstd zip unzip file python3
+          sudo apt-get install -yq --no-install-recommends aria2 zstd zip unzip file python3 binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - name: Cài công cụ Android
         run: bash tools/setup_tools.sh
+
+      - name: Tải kernel Streak
+        if: inputs.kernel_run_id != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.kernel_run_id }}
+        run: |
+          KR=giacuong2345/android_kernel_xiaomi_hyperos3
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh api "repos/$KR/actions/workflows/build.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id')
+          fi
+          echo "kernel run: https://github.com/$KR/actions/runs/$RUN_ID"
+          mkdir -p "$RUNNER_TEMP/k" && gh run download "$RUN_ID" -R "$KR" -D "$RUNNER_TEMP/k"
+          z=$(find "$RUNNER_TEMP/k" -iname '*_cas_*anykernel3*.zip' | head -1)
+          [ -n "$z" ] || { echo "không thấy zip AnyKernel3 trong artifact"; find "$RUNNER_TEMP/k"; exit 1; }
+          echo "KERNEL_ZIP=$z" >> "$GITHUB_ENV"
 
       - name: Port
         env:

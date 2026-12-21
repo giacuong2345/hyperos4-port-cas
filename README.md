@@ -14,20 +14,21 @@ Port **HyperOS 4 (Android 17)** lên **Xiaomi Mi 10 Ultra (cas, SM8250)**.
 | **Máy đang chạy** | boot/kernel **không bị ghi đè**: giữ kernel [Streak](https://github.com/giacuong2345/android_kernel_xiaomi_hyperos3) |
 
 Quy trình (`scripts/port.sh`):
-1. Tải 2 ROM.
-2. Lấy ảnh phân vùng (`payload.bin`, `super.img` hoặc `*.img`).
+1. Tải 2 ROM và gói kernel Streak.
+2. Lấy ảnh phân vùng. Thay kernel Streak (`Image`, `dtb`, `dtbo`) vào `boot.img` của ROM gốc bằng `magiskboot`.
 3. Giải nén EROFS.
-4. Vá: đổi tên thiết bị trong `build.prop`, thêm VNDK apex từ ROM gốc, chép file riêng của cas, cập nhật `fs_config`/`file_contexts`, **kiểm tra an toàn**.
+4. Vá: đổi tên thiết bị trong `build.prop`, thêm VNDK apex từ ROM gốc, chép file riêng của cas, xử lý `mi_ext`, cập nhật `fs_config`/`file_contexts`, **kiểm tra an toàn**.
 5. Đóng gói lại EROFS (`lz4hc`).
 6. Tạo `super.img` (sparse) bằng `lpmake`.
-7. Xuất `out/HyperOS4_<phiên bản>_cas_<ngày>/` gồm `super.img`, `flash_fastboot.sh`, `SHA256SUMS`, `port_info.txt`.
+7. Xuất **zip flash qua TWRP/OrangeFox** `out/HyperOS4_<phiên bản>_cas_<ngày>.zip`, gồm `boot` (kernel Streak), `dtbo`, `vbmeta`, `vbmeta_system` và `super`.
 
 ## Chạy
 
 ### Trên GitHub Actions
 **Actions → Port HyperOS 4 -> cas → Run workflow**, điền:
-- `base_rom_url`: link ROM gốc của cas.
+- `base_rom_url`: link ROM gốc của cas, vd. `https://downloads.sourceforge.net/project/mi-10-ultra-roms/HyperOS/HyperOS3.0.3.0_CAS_Global.zip`.
 - `port_rom_url`: link OTA HyperOS 4 nguồn.
+- `kernel_run_id` (tuỳ chọn): lần build kernel Streak cần dùng. Để trống = bản build thành công mới nhất cho cas; `none` = giữ kernel của ROM gốc.
 - `super_size` (tuỳ chọn): kích thước phân vùng super, tính bằng byte.
 
 Kết quả nằm trong mục *Artifacts* của lần chạy.
@@ -38,12 +39,18 @@ bash tools/setup_tools.sh
 BASE_ROM=/đường/dẫn/base.zip PORT_ROM=/đường/dẫn/hyperos4.zip bash scripts/port.sh
 ```
 
-### Flash
-```sh
-cd out/HyperOS4_*_cas_*/
-bash flash_fastboot.sh     # kiểm tra máy là cas, chỉ ghi phân vùng super
-```
-Lần đầu chuyển từ ROM khác **bắt buộc** xoá dữ liệu (script sẽ hỏi).
+### Flash (TWRP/OrangeFox)
+1. Chép file zip vào bộ nhớ máy, vào TWRP, **Install** → chọn zip → vuốt để flash.
+2. **Cài đè từ bản HyperOS 3 (Cool Global303):** không Format Data. Chỉ Wipe Cache/Dalvik rồi Reboot System. Dữ liệu được giữ nguyên.
+3. **Cài sạch (từ ROM khác):** Wipe → Format Data → gõ `yes` → Reboot System.
+
+Trình cài đặt trong zip:
+- Kiểm tra máy là `cas` và kích thước phân vùng khớp.
+- Kiểm tra header từng ảnh trước khi ghi.
+- **Không bao giờ ghi vào `userdata`/`metadata`.**
+- Xoá `package_cache` và `dalvik-cache` sau khi cài.
+
+Trình cài đặt lấy từ ROM HyperOS 3 "Cool Global303" (giấy phép MIT, xem `recovery/NOTICE.txt`), chỉ đổi dòng tiêu đề và cách đóng gói.
 
 ## Thông số cas (`devices/cas/device.conf`)
 

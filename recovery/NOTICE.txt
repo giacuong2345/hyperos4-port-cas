@@ -1,0 +1,16 @@
+Cool CAS Hybrid Recovery installer
+
+Installer source and wrapper: Copyright 2026 Cool, MIT license.
+Permission is granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files, to use, copy, modify, merge,
+publish, distribute, sublicense and/or sell copies, subject to retaining this
+notice. THE SOFTWARE IS PROVIDED AS IS, WITHOUT WARRANTY OF ANY KIND.
+
+ZIP64/DEFLATE: miniz 3.1.2, original authors and MIT license in source/miniz/LICENSE.
+Primary source: https://github.com/richgel999/miniz
+The static ARM64 executable uses Ubuntu GNU libc (LGPL); corresponding application
+source and rebuild instructions are included in source/. GNU libc source is
+available from https://sourceware.org/glibc/ and Ubuntu source package glibc.
+GCC: Ubuntu aarch64-linux-gnu-gcc 13.3; ordinary Linux kernel syscalls, no Android
+dynamic linker dependency. Rebuild with build.sh and your replacement libc/toolchain.
+No private signing keys, device grants, calibration or personal logs are included.

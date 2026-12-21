@@ -1,0 +1,82 @@
+#!/sbin/sh
+set -eu
+umask 077
+PATH=/sbin:/system/bin:/system/xbin:$PATH
+export PATH
+[ "$#" -eq 3 ] || exit 1
+case "$1" in ''|*[!0-9]*) exit 1 ;; esac
+case "$2" in ''|*[!0-9]*) exit 1 ;; esac
+OUTFD=$2
+ZIPFILE=$3
+OUT=/proc/self/fd/$OUTFD
+ui_print() { printf 'ui_print %s\nui_print\n' "$1" > "$OUT"; }
+abort() { ui_print "ERROR: $1"; ui_print 'Flash stopped. Stay in recovery.'; exit 1; }
+map_matches() {
+    map_node=${1##*/}
+    [ -b "$1" ] &&
+        [ "$(cat "/sys/class/block/$map_node/dm/name" 2>/dev/null)" = "$2" ] &&
+        [ -e "/sys/class/block/$map_node/slaves/$super_node" ]
+}
+restore_recovery_mappings() {
+    command -v lptools >/dev/null 2>&1 || return 1
+    super_path=$(readlink -f /dev/block/bootdevice/by-name/super) || return 1
+    [ -b "$super_path" ] || return 1
+    [ "$(readlink -f /dev/block/by-name/super)" = "$super_path" ] || return 1
+    super_node=${super_path##*/}
+    for part in mi_ext odm product system system_ext vendor; do
+        alias=/dev/block/bootdevice/by-name/$part
+        target=$(readlink -f "$alias" 2>/dev/null) || target=
+        if map_matches "$target" "$part"; then continue; fi
+        lptools map "$part" >/dev/null 2>&1 || return 1
+        target=$(readlink -f "$alias" 2>/dev/null) || target=
+        if map_matches "$target" "$part"; then continue; fi
+        target=$(readlink -f "/dev/block/mapper/$part" 2>/dev/null) || target=
+        map_matches "$target" "$part" || return 1
+    done
+}
+for tool in getprop base64 gzip chmod; do
+    command -v "$tool" >/dev/null 2>&1 || abort "Recovery tool unavailable: $tool"
+done
+DEVICE=$(getprop ro.product.device) || abort 'Cannot identify this device.'
+[ "$DEVICE" = cas ] || abort 'This ROM is for Mi 10 Ultra (cas) only.'
+ui_print '@@BANNER@@'
+[ -r "$ZIPFILE" ] || abort 'Cannot read ZIP. Use decrypted storage or USB OTG.'
+WORK=/tmp/cas-installer.$$
+readonly WORK
+mkdir "$WORK" || abort 'Cannot create private Recovery working directory.'
+trap 'rm -rf "$WORK"' 0
+trap 'exit 1' 1 2 15
+printf 'progress 1.0 0\nset_progress 0.0\n' > "$OUT"
+if ! base64 -d > "$WORK/installer.gz" <<'COOL_NATIVE_PAYLOAD'
+@@PAYLOAD@@
+COOL_NATIVE_PAYLOAD
+then
+    abort 'Cannot decode the embedded installer.'
+fi
+gzip -dc "$WORK/installer.gz" > "$WORK/installer" || abort 'Embedded installer is damaged.'
+chmod 700 "$WORK/installer" || abort 'Cannot enable the embedded installer.'
+if command -v sha256sum >/dev/null 2>&1; then
+    SUM=$(sha256sum "$WORK/installer") || abort 'Cannot checksum the installer.'
+    [ "${SUM%% *}" = '@@SHA@@' ] || abort 'Embedded installer SHA-256 mismatch.'
+fi
+if ! "$WORK/installer" --self-test >/dev/null 2>&1; then
+    abort 'Installer cannot run in this Recovery.'
+fi
+cd /
+if ! "$WORK/installer" --install "$ZIPFILE" "$OUTFD"; then
+    ui_print 'Flash stopped. Stay in recovery.'
+    exit 1
+fi
+if ! restore_recovery_mappings; then
+    ui_print 'Reboot recovery before mounting system partitions.'
+fi
+if [ -d /data/system/package_cache ] && [ ! -L /data/system/package_cache ] &&
+   [ -r /data/system/packages.xml ] && [ -w /data/system/package_cache ] &&
+   grep -q '<packages' /data/system/packages.xml 2>/dev/null; then
+    rm -rf /data/system/package_cache/* 2>/dev/null || true
+    if [ -d /data/dalvik-cache ] && [ ! -L /data/dalvik-cache ]; then
+        rm -rf /data/dalvik-cache/* 2>/dev/null || true
+    fi
+fi
+ui_print 'SUCCESS: ROM installed.'
+exit 0
