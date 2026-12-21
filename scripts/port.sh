@@ -54,9 +54,10 @@ fetch "$PORT_ROM" "$WORK/dl/port.zip"
 get_images() {
   local zip="$1" dst="$2"; shift 2
   local list; list="$(unzip -Z1 "$zip")"
+  local names; names="$(tr -d '?' <<<"$*")"
   if grep -qx 'payload.bin' <<<"$list"; then
     unzip -q -o "$zip" payload.bin -d "$dst"
-    payload-dumper-go -c "$(nproc)" -p "$(tr ' ' ',' <<<"$*")" -o "$dst" "$dst/payload.bin" >/dev/null
+    payload-dumper-go -c "$(nproc)" -p "$(tr ' ' ',' <<<"$names")" -o "$dst" "$dst/payload.bin" >/dev/null
     rm -f "$dst/payload.bin"
   elif grep -qE '(^|/)super\.img(\.zst)?$' <<<"$list"; then
     local s; s="$(grep -E '(^|/)super\.img(\.zst)?$' <<<"$list" | head -1)"
@@ -64,19 +65,20 @@ get_images() {
     case "$s" in *.zst) zstd -q -d --rm "$dst/$s" ;; esac
     s="$dst/${s%.zst}"
     if file "$s" | grep -qi 'sparse'; then simg2img "$s" "$dst/super.raw"; rm -f "$s"; else mv "$s" "$dst/super.raw"; fi
-    for p in "$@"; do
+    for p in $names; do
       lpunpack -p "$p" "$dst/super.raw" "$dst" 2>/dev/null \
         || lpunpack -p "${p}_a" "$dst/super.raw" "$dst" 2>/dev/null || true
       [ -f "$dst/${p}_a.img" ] && mv "$dst/${p}_a.img" "$dst/$p.img"
     done
     # giữ super.raw để đọc kích thước super khi SUPER_SIZE=auto
   else
-    for p in "$@"; do
+    for p in $names; do
       local f; f="$(grep -E "(^|/)$p\.img$" <<<"$list" | head -1 || true)"
       [ -n "$f" ] && unzip -q -o -j "$zip" "$f" -d "$dst"
     done
   fi
   for p in "$@"; do
+    case "$p" in \?*) p="${p#\?}"; [ -f "$dst/$p.img" ] || continue ;; esac
     [ -f "$dst/$p.img" ] || die "không tìm thấy $p.img trong $(basename "$zip")"
     if file "$dst/$p.img" | grep -qi sparse; then simg2img "$dst/$p.img" "$dst/$p.raw" && mv "$dst/$p.raw" "$dst/$p.img"; fi
   done
@@ -84,7 +86,22 @@ get_images() {
 log "2/7 Lấy phân vùng: nguồn ($PORT_PARTITIONS), gốc ($BASE_PARTITIONS system_ext product)"
 get_images "$WORK/dl/port.zip" "$WORK/port" $PORT_PARTITIONS
 # system_ext/product của ROM gốc chỉ dùng để lấy VNDK apex và file riêng của cas
-get_images "$WORK/dl/base.zip" "$WORK/base" $BASE_PARTITIONS system_ext product
+get_images "$WORK/dl/base.zip" "$WORK/base" $BASE_PARTITIONS system_ext product '?mi_ext'
+
+# mi_ext: bảng phân vùng gốc của cas không có. Chỉ giữ thành phân vùng riêng
+# khi ROM gốc cũng có mi_ext (tức vendor/fstab của nó đã mount mi_ext).
+MI_EXT_SEPARATE=0
+case "${MI_EXT_MODE:-auto}" in
+  separate) MI_EXT_SEPARATE=1 ;;
+  merge)    MI_EXT_SEPARATE=0 ;;
+  auto)     [ -f "$WORK/base/mi_ext.img" ] && MI_EXT_SEPARATE=1 ;;
+esac
+if [ "$MI_EXT_SEPARATE" = 0 ]; then
+  EROFS_PARTITIONS="$(sed 's/\bmi_ext\b//' <<<"$EROFS_PARTITIONS")"
+  log "  mi_ext: ROM gốc không có -> sẽ gộp vào product/system/system_ext"
+else
+  log "  mi_ext: giữ thành phân vùng riêng"
+fi
 
 # ----------------------------------------------------------- 3. giải nén EROFS
 is_erofs() { [ "$(od -An -tx4 -j1024 -N4 "$1" | tr -d ' ')" = "e0f5e1e2" ]; }
@@ -107,6 +124,32 @@ log "4/7 Vá"
 DONOR="$(grep -m1 -h '^ro.product.system.device=' "$T"/system/system/build.prop | cut -d= -f2 || true)"
 [ -n "$DONOR" ] || DONOR="$(grep -m1 -h '^ro.product.product.device=' "$T"/product/etc/build.prop | cut -d= -f2)"
 log "  máy nguồn: $DONOR -> $DEVICE"
+
+# 4-0. Gộp mi_ext khi cas không có phân vùng này.
+#      mi_ext chứa các thư mục product/, system/, system_ext/ được overlay lên
+#      phân vùng tương ứng lúc khởi động; ở đây chép thẳng vào phân vùng đó.
+if [ "$MI_EXT_SEPARATE" = 0 ] && [ -d "$T/mi_ext" ]; then
+  for sub in product system_ext system; do
+    src="$T/mi_ext/$sub"; [ -d "$src" ] || continue
+    case "$sub" in system) dst="$T/system/system" ;; *) dst="$T/$sub" ;; esac
+    cp -a "$src"/. "$dst"/
+    # giữ quyền/nhãn SELinux gốc của file trong mi_ext
+    rel_dst="$(realpath --relative-to="$T" "$dst")"
+    part="${rel_dst%%/*}"
+    grep -E "^mi_ext/$sub/" "$CFG/mi_ext_fs_config" 2>/dev/null \
+      | sed "s#^mi_ext/$sub/#$rel_dst/#" >> "$CFG/${part}_fs_config" || true
+    grep -E "^/mi_ext/$sub/" "$CFG/mi_ext_file_contexts" 2>/dev/null \
+      | sed "s#^/mi_ext/$sub/#/$rel_dst/#" >> "$CFG/${part}_file_contexts" || true
+    log "  mi_ext/$sub -> $rel_dst"
+  done
+  if [ -f "$T/mi_ext/etc/build.prop" ]; then
+    { echo; echo "# from mi_ext"; grep -vE '^\s*(#|$|import )' "$T/mi_ext/etc/build.prop"; } >> "$T/product/etc/build.prop"
+  fi
+  rm -rf "${T:?}/mi_ext"
+  PORT_FS_PARTS="$(sed 's/\bmi_ext\b//' <<<"$PORT_PARTITIONS")"
+else
+  PORT_FS_PARTS="$PORT_PARTITIONS"
+fi
 
 # 4a. build.prop: chỉ đổi tên thiết bị; giữ fingerprint của bản nguồn
 for f in "$T"/system/system/build.prop "$T"/system_ext/etc/build.prop \
@@ -150,7 +193,7 @@ if [ -d "$ROOT/devices/$DEVICE/overlay" ]; then
 fi
 
 # 4e. Ghi fs_config/file_contexts cho file mới (mặc định 0644, nhãn của phân vùng)
-python3 "$ROOT/scripts/fsmeta.py" "$T" "$CFG" $PORT_PARTITIONS
+python3 "$ROOT/scripts/fsmeta.py" "$T" "$CFG" $PORT_FS_PARTS
 
 # 4f. Kiểm tra an toàn: không được có thay đổi làm yếu bảo mật
 python3 "$ROOT/scripts/safety_check.py" "$T"

@@ -45,14 +45,34 @@ bash flash_fastboot.sh     # kiểm tra máy là cas, chỉ ghi phân vùng supe
 ```
 Lần đầu chuyển từ ROM khác **bắt buộc** xoá dữ liệu (script sẽ hỏi).
 
-## Trước khi build lần đầu
+## Thông số cas (`devices/cas/device.conf`)
 
-Chạy trên điện thoại để lấy thông số thật của cas, rồi điền vào `devices/cas/device.conf` (các dòng `TODO`):
+| Thông số | Giá trị | Nguồn |
+|---|---|---|
+| Kích thước super | `9126805504` byte (8,5 GiB) | LineageOS `sm8250-common` BoardConfigCommon.mk; trùng với bản port cho thyme và venus |
+| Nhóm phân vùng | `qti_dynamic_partitions`, `9122611200` byte (super − 4 MiB) | như trên |
+| Phân vùng logic gốc | `system system_ext product odm vendor`, **không có `mi_ext`** | như trên |
+| Kiểu slot | A-only (2 metadata slot, không hậu tố `_a`) | `/dev/block/by-name/boot` trên máy không có `_a` |
+| Mã hoá `/data` | FBE (`fileencryption=ice,wrappedkey`) | `fstab.qcom`; pipeline không sửa |
+| API lúc xuất xưởng | 29 (Android 10) | cas `device.mk` |
+
+**`mi_ext`:** HyperOS 4 có phân vùng `mi_ext`, cas thì không. Mặc định (`MI_EXT_MODE=auto`), nếu ROM gốc không có `mi_ext.img`, nội dung `mi_ext/{product,system,system_ext}` được gộp vào phân vùng tương ứng (giữ quyền và nhãn SELinux). Các prop trong `mi_ext/etc/build.prop` được thêm vào cuối `product/etc/build.prop`.
+
+### Kiểm tra lại trên máy (nên làm)
+Các số trên lấy từ cây nguồn LineageOS, chưa đo trực tiếp trên máy. Khi có máy, chạy lệnh dưới để đối chiếu:
 ```sh
 adb push tools/collect_device_info.sh /data/local/tmp/
 adb shell su -c sh /data/local/tmp/collect_device_info.sh
 ```
 Script chỉ đọc thông tin, không ghi gì vào máy.
+
+## Chọn ROM nguồn
+- Nên dùng máy **Snapdragon** đã có HyperOS 4 chính thức. Bản port cho thyme (cùng chip SM8250) dùng **Xiaomi 18 Pro Max (`madrid`)**; bản port cho venus dùng **Xiaomi 15 Pro (`haotian`)**.
+- Nhập link OTA đầy đủ (full OTA, có `payload.bin`), không dùng OTA gia tăng.
+
+## Điểm chưa kiểm chứng
+- `tools/setup_tools.sh` tải công cụ từ `toraidl/hyperos_port` (ghim theo commit) và `payload-dumper-go` 1.3.0. Lần chạy workflow đầu tiên sẽ cho biết các nguồn này có tải được không.
+- `extract.erofs -x` được giả định ghi `config/<phân vùng>_fs_config` và `config/<phân vùng>_file_contexts`.
 
 ## Nguyên tắc an toàn
 
