@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Giải phóng ổ đĩa
         run: |
@@ -48,7 +48,7 @@ jobs:
 
       - name: Cache công cụ Android
         id: tools
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .tools
           key: tools-${{ hashFiles('tools/setup_tools.sh') }}
@@ -68,7 +68,7 @@ jobs:
       # vendor/odm/system_ext/product/boot... đã giải nén của ROM gốc (~vài GB).
       # Đổi base_rom_url là tự tạo cache mới.
       - name: Cache ROM gốc
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ env.WORKDIR }}/cache
           key: base-${{ steps.basekey.outputs.k }}-${{ hashFiles('scripts/port.sh', 'devices/cas/device.conf') }}
@@ -101,7 +101,7 @@ jobs:
           bash scripts/port.sh
 
       - name: Tải lên kết quả
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: hyperos4-cas-${{ github.run_id }}
           path: out/

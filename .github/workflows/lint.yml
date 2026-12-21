@@ -6,6 +6,6 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: shellcheck -S warning scripts/*.sh tools/setup_tools.sh
       - run: python3 -m py_compile scripts/*.py
