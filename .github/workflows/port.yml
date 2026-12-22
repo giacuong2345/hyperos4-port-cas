@@ -66,12 +66,13 @@ jobs:
           mkdir -p "$WORKDIR/cache"
 
       # vendor/odm/system_ext/product/boot... đã giải nén của ROM gốc (~vài GB).
-      # Đổi base_rom_url là tự tạo cache mới.
+      # Đổi base_rom_url là tự tạo cache mới. Không băm port.sh: sửa script không
+      # làm ROM gốc thay đổi, chỉ khiến lưu lại vài GB y hệt.
       - name: Cache ROM gốc
         uses: actions/cache@v5
         with:
           path: ${{ env.WORKDIR }}/cache
-          key: base-${{ steps.basekey.outputs.k }}-${{ hashFiles('scripts/port.sh', 'devices/cas/device.conf') }}
+          key: base-${{ steps.basekey.outputs.k }}-${{ hashFiles('devices/cas/device.conf') }}
           restore-keys: base-${{ steps.basekey.outputs.k }}-
 
       - name: Tải kernel Streak
