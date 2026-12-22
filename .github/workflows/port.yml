@@ -30,11 +30,12 @@ jobs:
 
       - name: Giải phóng ổ đĩa
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache \
-            /usr/local/share/boost /usr/local/graalvm /usr/local/share/powershell /usr/local/share/chromium \
-            /usr/local/lib/node_modules /usr/share/swift
-          sudo docker image prune -af >/dev/null || true
-          sudo swapoff -a && sudo rm -f /mnt/swapfile || true
+          # Build cần khoảng 25-40 GB; xoá phần mềm có sẵn mất 3-5 phút nên chỉ làm khi thiếu chỗ
+          free=$(df -BG --output=avail / /mnt | tail -n +2 | tr -dc '0-9\n' | sort -n | tail -1)
+          echo "ổ trống nhất còn ${free} GB"
+          if [ "$free" -lt 60 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift
+          fi
           # thư mục làm việc trên ổ có nhiều chỗ trống nhất
           if [ "$(df --output=avail /mnt | tail -1)" -gt "$(df --output=avail / | tail -1)" ]; then
             sudo mkdir -p /mnt/w && sudo chown "$USER" /mnt/w && echo "WORKDIR=/mnt/w" >> "$GITHUB_ENV"

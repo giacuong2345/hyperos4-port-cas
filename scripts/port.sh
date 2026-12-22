@@ -381,7 +381,7 @@ cp "$ROOT/recovery/NOTICE.txt" "$PKG/NOTICE.txt"
 mkdir -p "$OUT"
 # EROFS dùng lz4 nên deflate vẫn giảm thêm được; trình cài đặt giải nén được deflate.
 # zip tự dùng ZIP64 khi >4 GB
-(cd "$PKG" && zip -q -r -6 "$OUT/$NAME.zip" META-INF images NOTICE.txt port_info.txt)
+python3 "$ROOT/scripts/pack_zip.py" "$OUT/$NAME.zip" "$PKG" META-INF images NOTICE.txt port_info.txt
 rm -rf "$PKG"
 (cd "$OUT" && sha256sum "$NAME.zip" > "$NAME.zip.sha256")
 # zip nhỏ để gom log và để quay về HyperOS 3
