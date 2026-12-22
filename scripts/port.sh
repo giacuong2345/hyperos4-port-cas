@@ -280,6 +280,15 @@ for o in "$B"/product/overlay/*Cas* "$B"/product/overlay/Devices*Overlay*.apk; d
   [ -e "$o" ] && cp -a "$o" "$T/product/overlay/" && log "  overlay $(basename "$o") <- ROM gốc"
 done
 
+# Mật độ màn hình (DPI) là của phần cứng, phải theo ROM gốc
+for k in ro.sf.lcd_density persist.miui.density_v2; do
+  v="$(grep -m1 "^$k=" "$B/product/etc/build.prop" | cut -d= -f2 || true)"
+  [ -n "$v" ] || die "ROM gốc không khai $k"
+  grep -q "^$k=" "$T/product/etc/build.prop" || die "ROM nguồn không khai $k"
+  sed -i "s/^$k=.*/$k=$v/" "$T/product/etc/build.prop"
+  log "  $k=$v"
+done
+
 # 4d. File thêm tay trong devices/cas/overlay/<phân vùng>/...
 if [ -d "$ROOT/devices/$DEVICE/overlay" ]; then
   for d in "$ROOT/devices/$DEVICE/overlay"/*/; do
