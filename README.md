@@ -82,8 +82,8 @@ Script chỉ đọc thông tin, không ghi gì vào máy.
   - thay dịch vụ âm thanh và Codec2 32-bit bằng bản 64-bit (`devices/cas/launchers`), kèm bộ lọc syscall arm64;
   - bỏ dịch vụ chỉ có 32-bit: **Miracast, SIM ảo Xiaomi, OMX, MediaCas, antdtx**.
 - `scripts/compat_check.py` biên dịch luật SELinux như `init` làm và dừng build nếu ROM chắc chắn không khởi động được. Các zip `dada` build trước khi có bước này: **không flash**.
-- Kernel 4.19 thấp hơn mức 5.10 của bộ nạp BPF Android 17. Kernel Streak báo `5.15.207` cho riêng `netbpfload`, `bpfloader`, `netd`, `uprobestats` nên qua được bước kiểm tra phiên bản; chương trình BPF có nạp được hết hay không thì phải thử trên máy.
-- Vân tay dưới màn hình: ROM gốc dùng dịch vụ `cas-fod` viết riêng cho Android 15, không mang sang được, nên có thể chưa hoạt động.
+- Kernel 4.19 thấp hơn mức 5.10 của bộ nạp BPF Android 17. Kernel Streak báo `5.15.207` cho riêng `netbpfload`, `bpfloader`, `netd`, `uprobestats` nên qua được bước kiểm tra phiên bản. Đã thử trong máy ảo với kernel Streak: các chương trình BPF của mạng nạp được và `netd` chạy; vài chương trình đo đạc tuỳ chọn của Xiaomi không nạp được vì kernel không có BTF.
+- Vân tay dưới màn hình: dịch vụ `cas-fod` của ROM gốc được mang sang kèm luật SELinux, đổi điều kiện phiên bản từ SDK 35 sang SDK 37. Chưa thử trên máy thật.
 - App bỏ để giảm dung lượng nằm trong `scripts/debloat.txt`.
 
 ## Điểm chưa kiểm chứng

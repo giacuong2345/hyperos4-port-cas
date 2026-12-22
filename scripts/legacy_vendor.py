@@ -5,10 +5,13 @@ legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã b
 Cây có dạng <cây>/<phân vùng>/... và <cây>/config/<phân vùng>_{fs_config,file_contexts}.
 Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để không ra ROM sửa dở.
 """
+import hashlib
 import os
 import re
 import shutil
 import sys
+import zipfile
+import zlib
 
 T, B, LAUNCHERS, POLICY = sys.argv[1:5]
 V = f"{B}/vendor"
@@ -114,6 +117,13 @@ def sepolicy():
                 rules.append(line)
     if not rules:
         die("không lấy được luật ion_device từ ROM gốc")
+    # driver Adreno của cas mở /dev/ion lúc khởi tạo, thiếu quyền là mất hẳn GPU.
+    # graphicsengine là dịch vụ mới của HyperOS 4 dùng Vulkan: cho như surfaceflinger.
+    if "graphicsengine" in known:
+        sf = next((r for r in rules if r.startswith("(allow surfaceflinger ion_device ")), None)
+        if not sf:
+            die("ROM gốc không có luật ion cho surfaceflinger")
+        rules.append(sf.replace("allow surfaceflinger", "allow graphicsengine"))
     append(f"{V}/etc/selinux/vendor_sepolicy.cil", "\n" + "\n".join(rules) + "\n")
     log(f"khôi phục nhãn /dev/ion và {len(rules)} luật của HAL")
 
@@ -184,17 +194,70 @@ def only64():
     log(f"xoá thư viện 32-bit không còn dùng: {freed >> 20} MiB")
 
 
+def fingerprint():
+    """Dịch vụ vân tay dưới màn hình của ROM gốc: chạm vào vùng cảm biến thì chiếu
+    đốm sáng rồi báo màn hình đã sẵn sàng. Nó chỉ chịu chạy trên SDK 35; các hàm hệ
+    thống nó dùng còn nguyên trên SDK 37 nên chỉ cần đổi con số này."""
+    jar = "system_ext/framework/cas-fod.jar"
+    rc = "system_ext/etc/init/cas-fod.rc"
+    if not os.path.isfile(f"{B}/{jar}"):
+        log("ROM gốc không có dịch vụ vân tay cas-fod")
+        return
+    with zipfile.ZipFile(f"{B}/{jar}") as z:
+        dex = bytearray(z.read("classes.dex"))
+        names = [n for n in z.namelist() if n != "classes.dex" and not n.startswith("META-INF/")]
+        if names:
+            die(f"cas-fod.jar có nội dung lạ: {names}")
+    sdk = int(re.search(r"^ro\.build\.version\.sdk=(\d+)", read(f"{T}/system/system/build.prop"),
+                        re.M)[1])
+    # const/16 v1, #35 ; if-ne v0, v1  (Build.VERSION.SDK_INT != 35)
+    old = bytes.fromhex("130123003310")
+    if dex.count(old) != 1:
+        die("cas-fod.jar khác bản đã kiểm tra")
+    dex[dex.index(old) + 2] = sdk
+    dex[12:32] = hashlib.sha1(dex[32:]).digest()
+    dex[8:12] = zlib.adler32(dex[12:]).to_bytes(4, "little")
+    os.makedirs(os.path.dirname(f"{T}/{jar}"), exist_ok=True)
+    with zipfile.ZipFile(f"{T}/{jar}", "w", zipfile.ZIP_STORED) as z:
+        z.writestr(zipfile.ZipInfo("classes.dex", (2009, 1, 1, 0, 0, 0)), bytes(dex))
+    add_meta(T, jar, "system_file")
+    copy_new(f"{B}/{rc}", T, rc, "system_file")
+
+    # luật SELinux riêng của dịch vụ này, giữ nguyên như ROM gốc
+    cil = read(f"{B}/system_ext/etc/selinux/system_ext_sepolicy.cil")
+    lines = [ln.replace("(cas_fod cas_smooth)", "(cas_fod)") for ln in cil.splitlines()
+             if re.search(r"\bcas_fod(_data_file)?\b", ln)]
+    if len(lines) < 20:
+        die("không lấy được luật SELinux của cas-fod")
+    append(f"{T}/system_ext/etc/selinux/system_ext_sepolicy.cil", "\n" + "\n".join(lines) + "\n")
+    append(f"{T}/system_ext/etc/selinux/system_ext_file_contexts",
+           "\n/data/misc/cas/fod(/.*)? u:object_r:cas_fod_data_file:s0\n")
+    log(f"dịch vụ vân tay cas-fod chuyển sang SDK {sdk}, {len(lines)} luật SELinux")
+
+
+def camera():
+    """Thư viện hệ thống mà app camera của ROM gốc cần nhưng HyperOS 4 đã bỏ."""
+    for name in ("libmialgo_ai_vision.so", "libMNN.so"):
+        rel = f"system_ext/lib64/{name}"
+        if os.path.isfile(f"{B}/{rel}") and not os.path.exists(f"{T}/{rel}"):
+            copy_new(f"{B}/{rel}", T, rel, "system_file")
+            log(f"camera: thêm {name} từ ROM gốc")
+
+
 def framework():
-    # Zygote dừng nếu không tìm được media_profiles theo biến thể này.
+    # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
+    # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
+    # media_profiles<biến thể>.xml không tồn tại.
     prop = f"{T}/system/system/build.prop"
-    if "ro.media.xml_variant.codecs=" not in read(prop):
-        append(prop, "\nro.media.xml_variant.codecs=_V1_0\n")
-    if not os.path.isfile(f"{B}/odm/etc/media_profiles_V1_0.xml"):
-        die("odm thiếu media_profiles_V1_0.xml")
-    for name in ("media_codecs", "media_codecs_c2"):
-        src = f"{V}/etc/{name}.xml"
-        if os.path.isfile(src):
-            copy_new(src, B, f"vendor/etc/{name}_V1_0.xml", "vendor_configs_file")
+    m = re.search(r'"kona"\)(?:(?!;;\s*\n\s*"\w+"\)).)*?vendor\.media\.target_variant "(\w+)"',
+                  read(f"{V}/bin/init.qcom.early_boot.sh"), re.S)
+    variant = m.group(1) if m else die("không thấy biến thể codec của kona trong vendor")
+    for name in ("media_profiles", "media_codecs", "media_codecs_performance"):
+        if not os.path.isfile(f"{V}/etc/{name}{variant}.xml"):
+            die(f"vendor thiếu {name}{variant}.xml")
+    append(prop, f"\nro.media.xml_variant.codecs={variant}\n"
+                 f"ro.media.xml_variant.codecs_performance={variant}\n")
+    log(f"biến thể codec: {variant}")
 
     # HyperOS 4 đòi độ sáng thấp nhất của panel <= 0.000854597, nếu không
     # system_server dừng ở DisplayDeviceConfig (đã gặp trên Mi 10S).
@@ -210,4 +273,6 @@ def framework():
 sepolicy()
 vndk()
 only64()
+fingerprint()
+camera()
 framework()

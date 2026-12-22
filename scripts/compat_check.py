@@ -90,6 +90,11 @@ def main():
     if level and not os.path.isfile(f"{system}/etc/vintf/compatibility_matrix.{level[1]}.xml"):
         warnings.append(f"system đã bỏ VINTF level {level[1]} của vendor")
 
+    # libmedia: thiếu file này thì zygote sập ngay khi nạp lớp, máy treo logo
+    variant = prop(f"{system}/build.prop", "ro.media.xml_variant.codecs")
+    if not variant or not os.path.isfile(f"{vendor}/etc/media_profiles{variant}.xml"):
+        errors.append(f"vendor không có media_profiles{variant or ''}.xml cho zygote")
+
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
 
