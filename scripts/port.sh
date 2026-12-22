@@ -186,6 +186,9 @@ for p in system_ext product; do
   if is_erofs "$WORK/base/$p.img"; then extract_part "$WORK/base/$p.img" "$WORK/basetree"; rm -f "$WORK/base/$p.img"
   else log "  (bỏ qua $p của ROM gốc: không phải EROFS)"; fi
 done
+# vendor chỉ đọc để kiểm tra tương thích; ảnh gốc vẫn được dùng nguyên
+is_erofs "$WORK/base/vendor.img" || die "vendor của ROM gốc không phải EROFS, không kiểm tra tương thích được"
+extract_part "$WORK/base/vendor.img" "$WORK/basetree"
 T="$WORK/tree"; B="$WORK/basetree"
 CFG="$T/config"   # extract.erofs ghi <part>_fs_config và <part>_file_contexts ở đây
 
@@ -239,8 +242,10 @@ done
 
 # 4b. VNDK apex: vendor cũ của cas cần VNDK đúng phiên bản; Android 15+ đã bỏ
 #     VNDK khỏi system nên mang từ ROM gốc sang nếu bản nguồn không có.
-VNDK="$(grep -rhoE 'com\.android\.vndk\.v[0-9]+' "$B"/system_ext/apex 2>/dev/null | head -1 || true)"
+VNDK_VER="$(cat "$B/vendor/build.prop" "$B/vendor/default.prop" 2>/dev/null | grep -m1 '^ro.vndk.version=' | cut -d= -f2 || true)"
+VNDK="${VNDK_VER:+com.android.vndk.v$VNDK_VER}"
 if [ -n "$VNDK" ] && ! ls "$T"/system_ext/apex/"$VNDK".apex* >/dev/null 2>&1; then
+  ls "$B"/system_ext/apex/"$VNDK".apex* >/dev/null 2>&1 || die "ROM gốc không có $VNDK"
   cp -a "$B"/system_ext/apex/"$VNDK".apex* "$T"/system_ext/apex/
   for a in "$B"/system_ext/apex/"$VNDK".apex*; do
     rel="system_ext/apex/$(basename "$a")"
@@ -283,6 +288,9 @@ while IFS= read -r f; do
   sed -i "\#^/${rel//./\\.} #d" "$T/config/${part}_file_contexts" 2>/dev/null || true
 done < <(find "$T" -name adb_keys \( -type f -o -type l \))
 python3 "$ROOT/scripts/safety_check.py" "$T"
+
+# 4g. system của máy nguồn có chạy được trên vendor của cas không
+python3 "$ROOT/scripts/compat_check.py" "$T" "$B/vendor" "${KERNEL_VER:-}"
 
 # ------------------------------------------------------------ 5. đóng gói EROFS
 log "5/7 Đóng gói EROFS ($EROFS_COMP)"

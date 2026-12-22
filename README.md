@@ -41,7 +41,7 @@ BASE_ROM=/đường/dẫn/base.zip PORT_ROM=/đường/dẫn/hyperos4.zip bash s
 
 ### Flash (TWRP/OrangeFox)
 1. Chép file zip vào bộ nhớ máy, vào TWRP, **Install** → chọn zip → vuốt để flash.
-2. **Cài đè từ bản HyperOS 3 (Cool Global303):** không Format Data. Chỉ Wipe Cache/Dalvik rồi Reboot System. Dữ liệu được giữ nguyên.
+2. **Cài đè từ bản HyperOS 3 (Cool Global303):** trình cài đặt không đụng vào data, chỉ Wipe Cache/Dalvik rồi Reboot System. Chưa thử trên máy thật; bản port tương tự cho thyme chỉ lên được sau khi xoá data và metadata, nên phải backup trước.
 3. **Cài sạch (từ ROM khác):** Wipe → Format Data → gõ `yes` → Reboot System.
 
 Trình cài đặt trong zip:
@@ -74,8 +74,11 @@ adb shell su -c sh /data/local/tmp/collect_device_info.sh
 Script chỉ đọc thông tin, không ghi gì vào máy.
 
 ## Chọn ROM nguồn
-- Nên dùng máy **Snapdragon** đã có HyperOS 4 chính thức. Bản port cho thyme (cùng chip SM8250) dùng **Xiaomi 18 Pro Max (`madrid`)**. Bản build mặc định dùng **Xiaomi 15 (`dada`) Global** (Snapdragon 8 Elite), OTA đầy đủ `OS4.0.2.0.XOCMIXM`. Tránh các máy dùng chip XRING của Xiaomi.
+- Nên dùng máy **Snapdragon** đã có HyperOS 4 chính thức. Bản port cho thyme (cùng chip SM8250) dùng **Xiaomi 18 Pro Max (`madrid`)**. Đã thử **Xiaomi 15 (`dada`) Global** (Snapdragon 8 Elite), OTA đầy đủ `OS4.0.2.0.XOCMIXM`. Tránh các máy dùng chip XRING của Xiaomi.
 - Nhập link OTA đầy đủ (full OTA, có `payload.bin`), không dùng OTA gia tăng.
+
+- **Kết quả với `dada`: không dùng được với vendor hiện tại của cas.** Vendor cas dùng VNDK 30, sepolicy 30.0 và có dịch vụ 32-bit (gồm audio); system của `dada` chỉ có 64-bit và không có `mapping/30.0.cil`. `scripts/compat_check.py` dừng build trong trường hợp này. Các zip `dada` build trước khi có bước kiểm tra này: **không flash**.
+- Kernel 4.19 thấp hơn mức 5.10 mà bộ nạp BPF của Android 17 yêu cầu, nên phần mạng có thể lỗi. Script chỉ cảnh báo, chưa xử lý.
 
 ## Điểm chưa kiểm chứng
 - `tools/setup_tools.sh` tải công cụ từ `toraidl/hyperos_port` (ghim theo commit) và `payload-dumper-go` 1.3.0. Lần chạy workflow đầu tiên sẽ cho biết các nguồn này có tải được không.
