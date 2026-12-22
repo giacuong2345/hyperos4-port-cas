@@ -9,9 +9,12 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import sys
 import zipfile
 import zlib
+
+import patch_camera
 
 T, B, LAUNCHERS, POLICY = sys.argv[1:5]
 V = f"{B}/vendor"
@@ -97,6 +100,28 @@ def sepolicy():
     if n < 3:
         die(f"ROM gốc thiếu bảng ánh xạ sepolicy {ver}")
     log(f"đã thêm {n} bảng ánh xạ SELinux {ver}")
+
+    # Android 17 tách vài nhãn cũ thành nhãn mới (platform_app -> platform_app_36,
+    # sysfs -> sysfs_typec...). Bảng của ROM gốc không biết các nhãn đó nên luật của
+    # vendor mất tác dụng, ví dụ app camera không gọi được misys. Lấy phần tách nhãn từ
+    # chính bảng 34.0 của ROM nguồn: quyền như trước khi tách, không rộng hơn.
+    def mapping(path, version):
+        return {k: v.split() for k, v in re.findall(
+            r"^\(typeattributeset (\S+)_%s \(([^)]*)\)" % re.escape(version.replace(".", "_")),
+            read(path), re.M)}
+
+    sel = f"{T}/system/system/etc/selinux"
+    old = f"{sel}/mapping/{ver}.cil"
+    have, later = mapping(old, ver), mapping(f"{sel}/mapping/34.0.cil", "34.0")
+    used = {t for v in have.values() for t in v}
+    split = []
+    for k, v in sorted(have.items()):
+        split += [(k, t) for t in later.get(k, []) if t not in v and t not in used]
+    if ("platform_app", "platform_app_36") not in split:
+        die("bảng ánh xạ 34.0 không còn dạng đã biết")
+    append(old, "\n" + "".join(
+        f"(typeattributeset {k}_{ver.replace('.', '_')} ({t}))\n" for k, t in split))
+    log("nối nhãn SELinux mới: " + " ".join(t for _, t in split))
 
     # Android 17 bỏ nhãn và quyền của /dev/ion (đã thay bằng dma-buf heap), nhưng
     # HAL và kernel của cas vẫn dùng. Chép lại đúng những luật ROM gốc đang có cho
@@ -317,6 +342,84 @@ def camera():
         if os.path.isfile(f"{B}/{rel}") and not os.path.exists(f"{T}/{rel}"):
             copy_new(f"{B}/{rel}", T, rel, "system_file")
             log(f"camera: thêm {name} từ ROM gốc")
+    apk = f"{T}/product/priv-app/MiuiCamera/MiuiCamera.apk"
+    patch_camera.main(apk, apk + ".tmp")
+    shutil.copymode(apk, apk + ".tmp")
+    os.replace(apk + ".tmp", apk)
+    log("camera: vá hàm dựng StreamConfigurationMap cho Android 17")
+
+
+def vibrator():
+    """Phần Java của Android 17 chỉ tìm motor rung ở IVibrator/default, còn dịch vụ của
+    Xiaomi đăng ký IVibrator/vibratorfeature (thư viện native vẫn tìm tên này). Thêm một
+    đoạn nhỏ vào cuối vùng mã để dịch vụ đăng ký cùng một đối tượng dưới cả hai tên."""
+    name = "vendor.xiaomi.hardware.vibratorfeature.service"
+    path = f"{V}/bin/hw/{name}"
+    with open(path, "rb") as f:
+        d = bytearray(f.read())
+    phoff, = struct.unpack_from("<Q", d, 32)
+    phnum, = struct.unpack_from("<H", d, 56)
+    text = [phoff + 56 * i for i in range(phnum)
+            if struct.unpack_from("<II", d, phoff + 56 * i) == (1, 5)]
+    if len(text) != 1:
+        die(f"{name}: cần đúng 1 vùng mã, thấy {len(text)}")
+    ph = text[0]
+    off, va, _, size, mem, align = struct.unpack_from("<6Q", d, ph + 8)
+    cave, room = off + size, -(off + size) % align
+    if off != va or size != mem or cave % 4 or any(d[cave:cave + room]):
+        die(f"{name}: không có chỗ trống sau vùng mã")
+
+    # ldrb w8; ldr x9; ldur x0; tst w8; csel x1: nạp tham số ngay trước bl addService
+    pat = bytes.fromhex("e8034139e92b40f9a0035ef81f0100726102899a")
+    site = d.find(pat, off, cave)
+    if site < 0 or d.find(pat, site + 4, cave) >= 0:
+        die(f"{name}: không thấy chỗ gọi AServiceManager_addService")
+    call = site + len(pat)
+    insn, = struct.unpack_from("<I", d, call)
+    if insn >> 26 != 0x25:
+        die(f"{name}: lệnh gọi addService không như dự kiến")
+    rel = insn & 0x3FFFFFF
+    target = call + 4 * (rel - (1 << 26) if rel >> 25 else rel)
+
+    def bl(at, to):
+        return 0x94000000 | ((to - at) >> 2 & 0x3FFFFFF)
+
+    code = [0xA9BE7BFD,                 # stp x29, x30, [sp, #-32]!
+            0x910003FD,                 # mov x29, sp
+            0xF9000BE0,                 # str x0, [sp, #16]
+            bl(cave + 12, target),      # addService(binder, ".../vibratorfeature")
+            0xB9001BE0,                 # str w0, [sp, #24]
+            0xF9400BE0,                 # ldr x0, [sp, #16]
+            0x10000001 | (5 << 5),      # adr x1, chuỗi ở cave + 44
+            bl(cave + 28, target),      # addService(binder, ".../default")
+            0xB9401BE0,                 # ldr w0, [sp, #24]
+            0xA8C27BFD,                 # ldp x29, x30, [sp], #32
+            0xD65F03C0]                 # ret
+    blob = struct.pack("<11I", *code) + b"android.hardware.vibrator.IVibrator/default\0"
+    if len(blob) > room:
+        die(f"{name}: chỗ trống không đủ")
+    d[cave:cave + len(blob)] = blob
+    struct.pack_into("<I", d, call, bl(call, cave))
+    struct.pack_into("<QQ", d, ph + 32, size + len(blob), mem + len(blob))
+    with open(path + ".tmp", "wb") as f:
+        f.write(d)
+    shutil.copymode(path, path + ".tmp")
+    os.replace(path + ".tmp", path)
+    sub(f"{V}/etc/vintf/manifest/{name}.xml",
+        r"^(\s*)<fqname>IVibrator/vibratorfeature</fqname>",
+        r"\g<0>\n\1<fqname>IVibrator/default</fqname>")
+    log("motor rung có thêm tên IVibrator/default")
+
+
+def launcher():
+    """Launcher HyperOS 4 vẽ bằng Vulkan; driver Adreno 10/2021 của cas sập trong
+    vkEndCommandBuffer. Dùng nhánh OpenGL ES có sẵn trong libhyper_os_flutter."""
+    lib = f"{T}/system_ext/lib64/libhyper_os_flutter.so"
+    with open(lib, "rb") as f:
+        if b"Force ImpellerOpenGLES (debug.flutter.renderer=" not in f.read():
+            die("libhyper_os_flutter không còn nhánh OpenGL ES")
+    append(f"{T}/system/system/build.prop", "\ndebug.flutter.renderer=impelleropengl\n")
+    log("launcher vẽ bằng OpenGL ES")
 
 
 def framework():
@@ -353,4 +456,6 @@ storage_key()
 bootlog()
 fingerprint()
 camera()
+vibrator()
+launcher()
 framework()
