@@ -101,7 +101,7 @@ jobs:
           bash scripts/port.sh
 
       - name: Tải lên kết quả
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: hyperos4-cas-${{ github.run_id }}
           path: out/
