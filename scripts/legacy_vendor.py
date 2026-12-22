@@ -26,7 +26,7 @@ DROP = {
     "phát DRM truyền hình (MediaCas)": ["bin/hw/android.hardware.cas@1.2-service",
                            "etc/init/android.hardware.cas@1.2-service.rc",
                            "etc/vintf/manifest/android.hardware.cas@1.2-service.xml"],
-    "OMX (codec đời cũ, đã có Codec2 thay)": ["bin/hw/android.hardware.media.omx@1.0-service",
+    "OMX (Android 17 đã bỏ, codecs() khai lại qua Codec2)": ["bin/hw/android.hardware.media.omx@1.0-service",
                            "etc/init/android.hardware.media.omx@1.0-service.rc"],
     "chiếu màn hình Miracast": ["bin/wifidisplayhalservice",
                            "etc/init/com.qualcomm.qti.wifidisplayhal@1.0-service.rc"],
@@ -474,6 +474,42 @@ def vulkan():
     log("vá driver Vulkan: framebuffer không còn giữ render pass đã huỷ")
 
 
+def codecs():
+    """Bảng codec của cas chỉ khai bộ giải mã phần cứng bằng tên OMX. Android 17 bỏ OMX
+    nên cả bộ c2.qti.* bị ẩn ("not found in xml") và mọi video chạy bằng CPU. Khai
+    lại chúng bằng tên Codec2, giữ thông số của Xiaomi; tên OMX cũ còn lại làm bí danh."""
+    blob = open(f"{V}/lib64/libqcodec2_v4l2codec.so", "rb").read()
+    have = {m.decode() for m in re.findall(rb"\0(c2\.qti\.[a-z0-9.]+)(?=\0)", blob)}
+    path = f"{V}/etc/media_codecs_c2.xml"
+    s = read(path)
+    block = re.compile(r' *<MediaCodec name="(OMX\.qcom\.video\.(de|en)coder\.([\w.]+))".*?</MediaCodec>\n', re.S)
+    done = set()
+
+    def convert(m):
+        omx, kind, fmt = m.groups()
+        fmt, _, tail = fmt.partition(".")
+        name = f"c2.qti.{fmt}.{kind}coder" + (f".{tail}" if tail else "")
+        if name not in have:
+            die(f"thư viện Codec2 không có {name}")
+        done.add(name)
+        head, rest = m.group(0).replace(omx, name, 1).split("\n", 1)
+        rest = re.sub(r" *<Quirk [^>]*>\n", "", rest)
+        return f'{head}\n            <Alias name="{omx}" />\n{rest}'
+
+    s = block.sub(convert, s)
+    # hai bộ mã hoá ảnh HEIC chỉ có trong bảng OMX của kona
+    kona = {m.group(1): m for m in block.finditer(read(f"{V}/etc/media_codecs_kona.xml"))}
+    extra = "".join(convert(kona[f"OMX.qcom.video.encoder.{n}"]) for n in ("hevc.cq", "heic"))
+    s, n = re.subn(r"( *</Encoders>\n)", lambda m: extra + m.group(1), s)
+    if n != 1 or done != have:
+        die(f"bảng codec chưa đủ: thiếu {sorted(have - done)}")
+    write(path, s)
+    # dịch vụ Codec2 của vendor là HIDL: không có -1 thì mặt phẳng đầu vào của bộ mã hoá
+    # vẫn đi tìm OMX, hỏng quay video và quay màn hình
+    append(f"{V}/build.prop", "\ndebug.stagefright.c2inputsurface=-1\n")
+    log(f"khai {len(done)} bộ mã hoá/giải mã phần cứng cho Codec2")
+
+
 def framework():
     # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
     # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
@@ -511,4 +547,5 @@ fingerprint()
 camera()
 vibrator()
 vulkan()
+codecs()
 framework()

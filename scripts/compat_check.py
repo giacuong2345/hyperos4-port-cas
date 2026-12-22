@@ -120,6 +120,17 @@ def main():
     if not variant or not os.path.isfile(f"{vendor}/etc/media_profiles{variant}.xml"):
         errors.append(f"vendor không có media_profiles{variant or ''}.xml cho zygote")
 
+    # không khai c2.qti.* thì Android 17 giấu bộ giải mã phần cứng, video chạy bằng CPU
+    xml = f"{vendor}/etc/media_codecs_c2.xml"
+    names = set(re.findall(r'<MediaCodec name="([^"]+)"', read(xml))) if os.path.isfile(xml) else set()
+    for name in ("c2.qti.avc.decoder", "c2.qti.hevc.decoder", "c2.qti.vp9.decoder",
+                 "c2.qti.avc.encoder", "c2.qti.hevc.encoder"):
+        if name not in names:
+            errors.append(f"media_codecs_c2.xml không khai {name}: video sẽ không có tăng tốc phần cứng")
+
+    if prop(f"{vendor}/build.prop", "debug.stagefright.c2inputsurface") != "-1":
+        errors.append("thiếu debug.stagefright.c2inputsurface=-1: quay video sẽ tìm OMX đã bị bỏ")
+
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
 
