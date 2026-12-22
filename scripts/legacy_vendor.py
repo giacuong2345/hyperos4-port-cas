@@ -483,6 +483,51 @@ def launcher():
     log("launcher vẽ bằng OpenGL ES, hiệu ứng kính thay bằng làm mờ")
 
 
+def vulkan():
+    """Driver Vulkan 10/2021 của cas: framebuffer giữ con trỏ tới render pass lúc nó
+    được tạo. Vulkan cho phép huỷ render pass đó rồi dùng một cái tương thích;
+    launcher HyperOS 4 làm vậy, driver đọc vùng nhớ đã giải phóng và sập trong
+    vkEndCommandBuffer. Cập nhật con trỏ mỗi lần bắt đầu một render pass."""
+    lib = f"{V}/lib64/hw/vulkan.adreno.so"
+    with open(lib, "rb") as f:
+        d = bytearray(f.read())
+    # ldr w9, [x23, #0x20c]; str w9, [x19, #0x2d4]; cbnz w9, +12
+    # ldr x10, [x23, #0x210]; str x10, [x19, #0x2c0]; ldr x12, [x19, #0x70]
+    pat = struct.pack("<6I", 0xB9420EE9, 0xB902D669, 0x35000069,
+                      0xF9410AEA, 0xF901626A, 0xF9403A6C)
+    if d.count(pat) != 1:
+        die(f"vulkan.adreno.so: thấy {d.count(pat)} chỗ cần vá, phải là 1")
+    at = d.index(pat) + 16
+    # Đặt đoạn thêm vào phần đệm sau đoạn mã (cùng trang nhớ, file cũng còn trống),
+    # rồi nới đoạn mã ra để nó được nạp.
+    load = [x for x in range(64, 64 + 56 * struct.unpack_from("<H", d, 56)[0], 56)
+            if struct.unpack_from("<I", d, x)[0] == 1]
+    ph = next(x for x in load if d[x + 4] & 1)
+    off, va, _, fsz, msz = struct.unpack_from("<5Q", d, ph + 8)
+    cave = off + fsz + 15 & ~15
+    nxt = min(struct.unpack_from("<Q", d, x + 8)[0] for x in load
+              if struct.unpack_from("<Q", d, x + 8)[0] > off)
+    if off != va or fsz != msz or cave + 20 > min(nxt, (off + fsz + 4095) & ~4095) \
+            or any(d[off + fsz:cave + 20]):
+        die("vulkan.adreno.so: không còn chỗ trống cho bản vá")
+    struct.pack_into("<2Q", d, ph + 32, cave + 20 - off, cave + 20 - off)
+
+    def branch(src, dst):
+        return 0x14000000 | ((dst - src) >> 2 & 0x3FFFFFF)
+
+    d[cave:cave + 20] = struct.pack(
+        "<5I",
+        0xF901626A,                     # str  x10, [x19, #0x2c0]   (lệnh gốc)
+        0xB400006A,                     # cbz  x10, +12
+        0xB4000041,                     # cbz  x1, +8
+        0xF9010141,                     # str  x1, [x10, #0x200]    (render pass hiện tại)
+        branch(cave + 16, at + 4))
+    d[at:at + 4] = struct.pack("<I", branch(at, cave))
+    with open(lib, "r+b") as f:
+        f.write(d)
+    log("vá driver Vulkan: framebuffer không còn giữ render pass đã huỷ")
+
+
 def framework():
     # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
     # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
@@ -519,4 +564,5 @@ fingerprint()
 camera()
 vibrator()
 launcher()
+vulkan()
 framework()
