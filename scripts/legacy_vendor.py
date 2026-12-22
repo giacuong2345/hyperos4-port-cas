@@ -413,13 +413,74 @@ def vibrator():
 
 def launcher():
     """Launcher HyperOS 4 vẽ bằng Vulkan; driver Adreno 10/2021 của cas sập trong
-    vkEndCommandBuffer. Dùng nhánh OpenGL ES có sẵn trong libhyper_os_flutter."""
+    vkEndCommandBuffer. Dùng nhánh OpenGL ES có sẵn trong libhyper_os_flutter.
+
+    Hiệu ứng kính (bộ lọc loại 10) chỉ vẽ được bằng Vulkan. Trên OpenGL,
+    FilterContents trả về con trỏ rỗng cho nó và Canvas::SaveLayer sập ngay sau đó
+    (SIGSEGV 0x28). Cho loại này đi vào nhánh làm mờ Gaussian của chính hàm đó."""
     lib = f"{T}/system_ext/lib64/libhyper_os_flutter.so"
     with open(lib, "rb") as f:
-        if b"Force ImpellerOpenGLES (debug.flutter.renderer=" not in f.read():
-            die("libhyper_os_flutter không còn nhánh OpenGL ES")
+        d = bytearray(f.read())
+    if b"Force ImpellerOpenGLES (debug.flutter.renderer=" not in d:
+        die("libhyper_os_flutter không còn nhánh OpenGL ES")
+
+    def words(*w):
+        return struct.pack(f"<{len(w)}I", *w)
+
+    def once(pat, what):
+        n = d.count(pat)
+        if n != 1:
+            die(f"libhyper_os_flutter: {what} xuất hiện {n} lần, cần xem lại bản vá")
+        return d.index(pat)
+
+    def branch(src, dst, op=0x14000000):
+        return op | ((dst - src) >> 2 & 0x3FFFFFF)
+
+    # Mọi vị trí dưới đây nằm trong cùng đoạn .text nên khoảng cách theo file
+    # cũng là khoảng cách trong bộ nhớ.
+    # stp xzr, xzr, [x29]; b <hết hàm>; ldr x8, [x26]; mov x0, x26; str w27, [sp, #0xc0]
+    null = once(words(0xA9007FBF, 0x1400056A, 0xF9400348, 0xAA1A03E0, 0xB900C3FB),
+                "nhánh trả về rỗng")
+    end = null + 4 + 0x56A * 4
+    # ldp s0, s1, [x0, #0x28]; ldp w2, w7, [x0, #0x30]; ldr w8, [x0, #0x44];
+    # movi d2, #0; movi d4, #0
+    blur = once(words(0x2D450400, 0x29461C02, 0xB9404408, 0x2F00E402, 0x2F00E404),
+                "nhánh làm mờ Gaussian") + 12
+    # cmp w0, #0xa; b.eq <nhánh trả về rỗng>
+    glass = once(words(0x7100281F, 0x54000000 | ((null - (blur + 0xD0)) >> 2 & 0x7FFFF) << 5),
+                 "phép so loại kính")
+    if glass + 4 != blur + 0xD0:
+        die("libhyper_os_flutter: bố cục hàm tạo bộ lọc đã đổi")
+
+    cave_words = 11
+    # Khoảng đệm giữa hai hàm: ret, rồi toàn số 0 tới mốc 64 byte tiếp theo.
+    text, size = next((o, n) for t, fl, o, n in
+                      (struct.unpack_from("<II", d, x) + (struct.unpack_from("<Q", d, x + 8)[0],
+                                                          struct.unpack_from("<Q", d, x + 32)[0])
+                       for x in range(64, 64 + 56 * struct.unpack_from("<H", d, 56)[0], 56))
+                      if t == 1 and fl & 1)
+    cave = d.find(words(0xD65F03C0) + bytes(cave_words * 4), text, text + size) + 4
+    if cave < text or cave % 4:
+        die("libhyper_os_flutter: không còn chỗ trống cho bản vá")
+
+    code = words(
+        0x7100281F,                         # cmp  w0, #10
+        0x54000101,                         # b.ne +8 lệnh (trả về rỗng như cũ)
+        0x6F00E403,                         # movi v3.2d, #0
+        0x1E251000,                         # fmov s0, #12.0  (sigma x)
+        0x1E251001,                         # fmov s1, #12.0  (sigma y)
+        0x2A1F03E2,                         # mov  w2, wzr    (tile mode: clamp)
+        0x2A1F03E7,                         # mov  w7, wzr
+        0x2A1F03E8,                         # mov  w8, wzr
+        branch(cave + 32, blur),            # b    <nhánh Gaussian>
+        0xA9007FBF,                         # stp  xzr, xzr, [x29]
+        branch(cave + 40, end))             # b    <hết hàm>
+    d[cave:cave + len(code)] = code
+    d[null:null + 4] = words(branch(null, cave))
+    with open(lib, "r+b") as f:
+        f.write(d)
     append(f"{T}/system/system/build.prop", "\ndebug.flutter.renderer=impelleropengl\n")
-    log("launcher vẽ bằng OpenGL ES")
+    log("launcher vẽ bằng OpenGL ES, hiệu ứng kính thay bằng làm mờ")
 
 
 def framework():
