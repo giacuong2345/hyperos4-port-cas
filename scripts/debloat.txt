@@ -1,0 +1,13 @@
+# App bỏ khỏi ROM để giảm dung lượng (đường dẫn từ gốc cây ROM nguồn).
+# Các app Google dưới đây cài lại được từ Play Store. Xoá dòng nào thì giữ app đó.
+product/app/Gmail2
+product/app/Maps
+product/app/Photos
+product/app/YouTube
+product/app/YTMusic
+product/app/Meet
+product/app/Drive
+product/app/Videos
+mi_ext/product/app/GoogleOne_arm64
+# Model AI chỉ dành cho chip Snapdragon 8 Elite của máy nguồn
+mi_ext/product/ai/taiyi/model/video_segment_model_qcom_8750

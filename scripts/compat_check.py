@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Dừng build khi system của máy nguồn chắc chắn không chạy được trên vendor của cas.
 
-compat_check.py <cây system/system_ext/product> <thư mục vendor> <phiên bản kernel>
+compat_check.py <cây system/system_ext/product> <thư mục vendor> <1 nếu kernel giả phiên bản cho netbpfload>
 Lỗi (thoát 1): thiếu VNDK, thiếu ánh xạ SELinux, thiếu runtime 32-bit.
-Cảnh báo: VINTF level cũ, kernel thấp hơn mức Android yêu cầu.
+Ghép và biên dịch luật SELinux đúng như init làm lúc khởi động (cần secilc).
+Cảnh báo: VINTF level cũ, kernel không qua được mức phiên bản của netbpfload.
 """
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 
 def prop(path, key):
@@ -42,8 +45,24 @@ def services_32bit(vendor):
     return out
 
 
+def compile_policy(tree, vendor, ver):
+    """Cùng danh sách file và tham số với init (LoadSplitPolicy)."""
+    files = [f"{tree}/system/system/etc/selinux/plat_sepolicy.cil"]
+    for part in ("system/system", "system_ext", "product"):
+        d = f"{tree}/{part}/etc/selinux"
+        files += [f"{d}/mapping/{ver}.cil", f"{d}/mapping/{ver}.compat.cil",
+                  f"{d}/{part}_sepolicy.cil"]
+    files += [f"{vendor}/etc/selinux/plat_pub_versioned.cil",
+              f"{vendor}/etc/selinux/vendor_sepolicy.cil"]
+    with tempfile.NamedTemporaryFile() as out:
+        r = subprocess.run(["secilc", *[f for f in files if os.path.isfile(f)], "-m", "-M", "true",
+                            "-G", "-N", "-c", "30", "-o", out.name, "-f", "/dev/null"],
+                           capture_output=True, text=True)
+    return "" if r.returncode == 0 else (r.stderr + r.stdout)[-800:]
+
+
 def main():
-    tree, vendor, kernel = sys.argv[1:4]
+    tree, vendor, bpf_ok = sys.argv[1:4]
     system = os.path.join(tree, "system/system")
     errors, warnings = [], []
 
@@ -71,12 +90,13 @@ def main():
     if level and not os.path.isfile(f"{system}/etc/vintf/compatibility_matrix.{level[1]}.xml"):
         warnings.append(f"system đã bỏ VINTF level {level[1]} của vendor")
 
-    sdk = int(prop(f"{system}/build.prop", "ro.build.version.sdk") or 0)
-    need = {37: (5, 10), 36: (5, 4)}.get(min(sdk, 37))
-    m = re.match(r"(\d+)\.(\d+)", kernel)
-    if need and m and (int(m[1]), int(m[2])) < need:
-        warnings.append(f"kernel {m[0]} thấp hơn mức {need[0]}.{need[1]}: "
-                        "bộ nạp BPF có thể từ chối, làm hỏng mạng (netd)")
+    if bpf_ok != "1":
+        warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
+
+    if not errors:
+        err = compile_policy(tree, vendor, ver)
+        if err:
+            errors.append("luật SELinux không biên dịch được: " + err)
 
     for w in warnings:
         print(f"  [CANH BAO] {w}")

@@ -44,7 +44,7 @@ jobs:
       - name: Cài gói hệ thống
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends aria2 zstd zip unzip file python3 binutils gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get install -yq --no-install-recommends aria2 zstd zip unzip file python3 binutils flex bison gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
       - name: Cache công cụ Android
         id: tools

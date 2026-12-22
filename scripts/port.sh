@@ -31,7 +31,7 @@ log()  { printf '\n\033[1;36m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*"; }
 die()  { printf '\033[1;31m[LOI]\033[0m %s\n' "$*" >&2; exit 1; }
 need() { for t in "$@"; do command -v "$t" >/dev/null || die "thiếu công cụ: $t"; done; }
 
-need payload-dumper-go extract.erofs mkfs.erofs lpmake lpunpack simg2img img2simg unzip zip python3 aarch64-linux-gnu-gcc
+need secilc payload-dumper-go extract.erofs mkfs.erofs lpmake lpunpack simg2img img2simg unzip zip python3 aarch64-linux-gnu-gcc
 
 rm -rf "$WORK"; mkdir -p "$WORK"/{dl,base,port,tree,img} "$OUT"
 
@@ -169,6 +169,8 @@ if [ -n "${KERNEL_ZIP:-}" ]; then
     rm -f "$WORK/flash/dtbo.img"; cp "$dtbo" "$WORK/flash/dtbo.img"; truncate -s "$osz" "$WORK/flash/dtbo.img"
   fi
   KERNEL_VER="$(strings "$img" | grep -m1 -oE 'Linux version [0-9][^ ]*' | cut -d' ' -f3 || true)"
+  # kernel báo phiên bản mới hơn cho riêng netbpfload/bpfloader/netd (kernel/sys.c)
+  if [ "$(strings "$img" | grep -c 'fake uname: ')" -gt 0 ]; then KERNEL_BPF_OK=1; fi
   log "  kernel: ${KERNEL_VER:-?}"
   rm -rf "$K" "$WORK/dl/kernel.zip"
 fi
@@ -186,9 +188,11 @@ for p in system_ext product; do
   if is_erofs "$WORK/base/$p.img"; then extract_part "$WORK/base/$p.img" "$WORK/basetree"; rm -f "$WORK/base/$p.img"
   else log "  (bỏ qua $p của ROM gốc: không phải EROFS)"; fi
 done
-# vendor chỉ đọc để kiểm tra tương thích; ảnh gốc vẫn được dùng nguyên
-is_erofs "$WORK/base/vendor.img" || die "vendor của ROM gốc không phải EROFS, không kiểm tra tương thích được"
-extract_part "$WORK/base/vendor.img" "$WORK/basetree"
+# vendor/odm của cas: sửa ở bước 4e cho chạy được với system chỉ 64-bit
+for p in vendor odm; do
+  is_erofs "$WORK/base/$p.img" || die "$p của ROM gốc không phải EROFS"
+  extract_part "$WORK/base/$p.img" "$WORK/basetree"; rm -f "$WORK/base/$p.img"
+done
 T="$WORK/tree"; B="$WORK/basetree"
 CFG="$T/config"   # extract.erofs ghi <part>_fs_config và <part>_file_contexts ở đây
 
@@ -265,6 +269,8 @@ copy_from_base() { # <đường dẫn tương đối trong product>
 }
 copy_from_base etc/device_features
 copy_from_base etc/displayconfig
+# camera của máy nguồn viết cho HAL khác; ROM gốc có bản đang chạy trên cas
+copy_from_base priv-app/MiuiCamera
 for o in "$B"/product/overlay/*Cas* "$B"/product/overlay/Devices*Overlay*.apk; do
   [ -e "$o" ] && cp -a "$o" "$T/product/overlay/" && log "  overlay $(basename "$o") <- ROM gốc"
 done
@@ -276,10 +282,21 @@ if [ -d "$ROOT/devices/$DEVICE/overlay" ]; then
   done
 fi
 
-# 4e. Ghi fs_config/file_contexts cho file mới (mặc định 0644, nhãn của phân vùng)
+# 4e. Sửa vendor/odm và system để hai bên chạy được với nhau
+python3 "$ROOT/scripts/legacy_vendor.py" "$T" "$B" \
+  "$ROOT/devices/$DEVICE/launchers/prebuilt" "$ROOT/devices/$DEVICE/seccomp"
+
+# 4e'. Bỏ app thừa để giảm dung lượng
+while read -r rel; do
+  case "$rel" in ''|'#'*) continue ;; esac
+  [ -e "$T/$rel" ] || { log "  (debloat: không có $rel)"; continue; }
+  log "  bỏ $rel ($(du -sm "$T/$rel" | cut -f1) MiB)"; rm -rf "${T:?}/$rel"
+done < "$ROOT/scripts/debloat.txt"
+
+# 4f. Ghi fs_config/file_contexts cho file mới (mặc định 0644, nhãn của phân vùng)
 python3 "$ROOT/scripts/fsmeta.py" "$T" "$CFG" $PORT_FS_PARTS
 
-# 4f. Kiểm tra an toàn: không được có thay đổi làm yếu bảo mật
+# 4g. Kiểm tra an toàn: không được có thay đổi làm yếu bảo mật
 # khoá ADB cài sẵn từ máy nguồn: bỏ đi (máy phải tự xác nhận khoá ADB như thường)
 while IFS= read -r f; do
   log "  xoá khoá ADB cài sẵn: ${f#"$T"/}"; rm -f "$f"
@@ -289,19 +306,21 @@ while IFS= read -r f; do
 done < <(find "$T" -name adb_keys \( -type f -o -type l \))
 python3 "$ROOT/scripts/safety_check.py" "$T"
 
-# 4g. system của máy nguồn có chạy được trên vendor của cas không
-python3 "$ROOT/scripts/compat_check.py" "$T" "$B/vendor" "${KERNEL_VER:-}"
+# 4h. system của máy nguồn có chạy được trên vendor của cas không
+python3 "$ROOT/scripts/safety_check.py" "$B"
+python3 "$ROOT/scripts/compat_check.py" "$T" "$B/vendor" "${KERNEL_BPF_OK:-0}"
 
 # ------------------------------------------------------------ 5. đóng gói EROFS
 log "5/7 Đóng gói EROFS ($EROFS_COMP)"
-for p in $EROFS_PARTITIONS; do
-  mkfs.erofs -z"$EROFS_COMP" -T1230768000 --mount-point "/$p" \
-    --fs-config-file "$CFG/${p}_fs_config" --file-contexts "$CFG/${p}_file_contexts" \
-    "$WORK/img/$p.img" "$T/$p" >/dev/null
-  log "  $p.img $(du -h "$WORK/img/$p.img" | cut -f1)"
-  rm -rf "${T:?}/$p"
-done
-for p in $EXT4_PARTITIONS; do cp "$WORK/base/$p.img" "$WORK/img/$p.img"; done
+pack() { # <cây> <phân vùng>
+  mkfs.erofs -z"$EROFS_COMP" -T1230768000 --mount-point "/$2" \
+    --fs-config-file "$1/config/${2}_fs_config" --file-contexts "$1/config/${2}_file_contexts" \
+    "$WORK/img/$2.img" "$1/$2" >/dev/null
+  log "  $2.img $(du -h "$WORK/img/$2.img" | cut -f1)"
+  rm -rf "${1:?}/$2"
+}
+for p in $EROFS_PARTITIONS; do pack "$T" "$p"; done
+for p in $BASE_PARTITIONS; do pack "$B" "$p"; done
 
 # ---------------------------------------------------------------- 6. super.img
 log "6/7 Tạo super.img"
@@ -313,7 +332,7 @@ GROUP_SIZE=$(( SUPER_SIZE - 4*1024*1024 ))
 args=(--metadata-size 65536 --super-name super --metadata-slots "$SUPER_METADATA_SLOTS"
       --device "super:$SUPER_SIZE" --group "${SUPER_GROUP}${SLOT_SUFFIX}:$GROUP_SIZE")
 total=0
-for p in $EROFS_PARTITIONS $EXT4_PARTITIONS; do
+for p in $EROFS_PARTITIONS $BASE_PARTITIONS; do
   sz=$(stat -c %s "$WORK/img/$p.img"); total=$((total+sz))
   args+=(--partition "${p}${SLOT_SUFFIX}:readonly:$sz:${SUPER_GROUP}${SLOT_SUFFIX}"
          --image "${p}${SLOT_SUFFIX}=$WORK/img/$p.img")
@@ -326,7 +345,7 @@ lpmake "${args[@]}" --sparse --output "$WORK/super.img"
 # Gói zip flash qua TWRP/OrangeFox, cài đè được (không đụng userdata/metadata).
 # Trình cài đặt: recovery/source (MIT, xem recovery/NOTICE.txt).
 log "7/7 Đóng gói zip TWRP"
-for p in $EROFS_PARTITIONS $EXT4_PARTITIONS; do rm -f "$WORK/img/$p.img"; done
+for p in $EROFS_PARTITIONS $BASE_PARTITIONS; do rm -f "$WORK/img/$p.img"; done
 NAME="HyperOS4_${VER:-unknown}_${DEVICE}_$(date +%Y%m%d)"
 PKG="$WORK/pkg"; rm -rf "$PKG"; mkdir -p "$PKG/images" "$PKG/META-INF/com/google/android"
 mv "$WORK/super.img" "$PKG/images/super.img"

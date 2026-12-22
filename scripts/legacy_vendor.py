@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Ghép system Android 17 (chỉ 64-bit) với vendor gốc Xiaomi đời cũ của cas.
+
+legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy>
+Cây có dạng <cây>/<phân vùng>/... và <cây>/config/<phân vùng>_{fs_config,file_contexts}.
+Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để không ra ROM sửa dở.
+"""
+import os
+import re
+import shutil
+import sys
+
+T, B, LAUNCHERS, POLICY = sys.argv[1:5]
+V = f"{B}/vendor"
+LABEL = "u:object_r:%s:s0"
+
+# Dịch vụ 32-bit không có bản 64-bit. Tắt cả file init lẫn khai báo VINTF: để
+# sót khai báo thì system_server sẽ chờ mãi một dịch vụ không bao giờ chạy.
+DROP = {
+    "phát DRM truyền hình (MediaCas)": ["bin/hw/android.hardware.cas@1.2-service",
+                           "etc/init/android.hardware.cas@1.2-service.rc",
+                           "etc/vintf/manifest/android.hardware.cas@1.2-service.xml"],
+    "OMX (codec đời cũ, đã có Codec2 thay)": ["bin/hw/android.hardware.media.omx@1.0-service",
+                           "etc/init/android.hardware.media.omx@1.0-service.rc"],
+    "chiếu màn hình Miracast": ["bin/wifidisplayhalservice",
+                           "etc/init/com.qualcomm.qti.wifidisplayhal@1.0-service.rc"],
+    "SIM ảo Xiaomi": ["bin/vsimd", "etc/init/vendor.xiaomi.hardware.vsimapp@1.0-service.rc",
+                      "etc/vintf/manifest/manifest_vendor.xiaomi.hardware.vsimapp.xml"],
+    "antdtx": ["bin/antdtx", "etc/init/vendor.xiaomi.hardware.antdtx@1.0-service.rc",
+               "etc/vintf/manifest/manifest_vendor.xiaomi.hardware.antdtx.xml"],
+    "tự kiểm tra boringssl 32-bit": ["bin/boringssl_self_test32", "bin/mm-vidc-omx-test"],
+}
+DROP_HALS = ("android.hardware.media.omx", "vendor.qti.hardware.wifidisplaysession")
+
+
+def log(msg):
+    print(f"  [vendor cũ] {msg}")
+
+
+def die(msg):
+    sys.exit(f"[LOI] legacy_vendor: {msg}")
+
+
+def read(p):
+    with open(p, encoding="utf-8", errors="surrogateescape") as f:
+        return f.read()
+
+
+def write(p, s):
+    # ghi file mới rồi đổi tên: cây ROM có thể là hard link tới cache
+    with open(p + ".tmp", "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(s)
+    shutil.copymode(p, p + ".tmp")
+    os.replace(p + ".tmp", p)
+
+
+def append(p, s):
+    write(p, read(p) + s)
+
+
+def sub(p, pattern, repl, required=True):
+    s, n = re.subn(pattern, repl, read(p), flags=re.M)
+    if required and not n:
+        die(f"không thấy /{pattern}/ trong {p}")
+    write(p, s)
+    return n
+
+
+def add_meta(tree, rel, label, mode="0644", owner="0 0"):
+    part = rel.split("/", 1)[0]
+    append(f"{tree}/config/{part}_fs_config", f"{rel} {owner} {mode}\n")
+    append(f"{tree}/config/{part}_file_contexts",
+           "/" + rel.replace(".", "\\.") + f" {LABEL % label}\n")
+
+
+def copy_new(src, tree, rel, label):
+    dst = f"{tree}/{rel}"
+    if os.path.lexists(dst):
+        return
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(src, dst)
+    add_meta(tree, rel, label)
+
+
+def sepolicy():
+    ver = read(f"{V}/etc/selinux/plat_sepolicy_vers.txt").strip()
+    n = 0
+    for part in ("system/system", "system_ext", "product"):
+        for name in (f"{ver}.cil", f"{ver}.compat.cil"):
+            rel = f"{part}/etc/selinux/mapping/{name}"
+            if os.path.isfile(f"{B}/{rel}"):
+                copy_new(f"{B}/{rel}", T, rel, "system_file")
+                n += 1
+    if n < 3:
+        die(f"ROM gốc thiếu bảng ánh xạ sepolicy {ver}")
+    log(f"đã thêm {n} bảng ánh xạ SELinux {ver}")
+
+    # Android 17 bỏ nhãn và quyền của /dev/ion (đã thay bằng dma-buf heap), nhưng
+    # HAL và kernel của cas vẫn dùng. Chép lại đúng những luật ROM gốc đang có cho
+    # các HAL và dịch vụ hệ thống; không thêm quyền mới, không cấp cho app hay shell.
+    ctx = f"{V}/etc/selinux/vendor_file_contexts"
+    if "/dev/ion" not in read(f"{T}/system/system/etc/selinux/plat_file_contexts") + read(ctx):
+        append(ctx, "\n/dev/ion u:object_r:ion_device:s0\n")
+    new_cil = "".join(read(p) for p in (
+        f"{T}/system/system/etc/selinux/plat_sepolicy.cil",
+        f"{T}/system_ext/etc/selinux/system_ext_sepolicy.cil"))
+    known = set(re.findall(r"^\(type(?:attribute)? (\S+)\)", new_cil, re.M))
+    skip = {"adbd", "shell", "dumpstate"}
+    rules = []
+    for line in read(f"{B}/system/system/etc/selinux/plat_sepolicy.cil").splitlines():
+        m = re.match(r"\(allow (\S+) ion_device ", line)
+        if m and m[1] in known and m[1] not in skip and not m[1].startswith("base_typeattr"):
+            if line not in new_cil:
+                rules.append(line)
+    if not rules:
+        die("không lấy được luật ion_device từ ROM gốc")
+    append(f"{V}/etc/selinux/vendor_sepolicy.cil", "\n" + "\n".join(rules) + "\n")
+    log(f"khôi phục nhãn /dev/ion và {len(rules)} luật của HAL")
+
+
+def vndk():
+    ver = ""
+    for f in ("build.prop", "default.prop"):
+        m = re.search(r"^ro\.vndk\.version=(\S+)", read(f"{V}/{f}"), re.M)
+        ver = ver or (m[1] if m else "")
+    if not ver:
+        die("vendor không khai ro.vndk.version")
+    m = f"{T}/system_ext/etc/vintf/manifest.xml"
+    if f"<version>{ver}</version>\n    </vendor-ndk>" not in read(m):
+        sub(m, r"</manifest>", f"    <vendor-ndk>\n        <version>{ver}</version>\n"
+                               "    </vendor-ndk>\n</manifest>")
+    log(f"khai báo VNDK {ver}")
+
+
+def only64():
+    for svc, binary in (("android.hardware.audio.service", "audio_service"),
+                        ("vendor.qti.media.c2@1.0-service", "c2_service")):
+        dst = f"{V}/bin/hw/{svc}"
+        if not os.path.isfile(dst):
+            die(f"vendor không có {svc}")
+        os.remove(dst)
+        shutil.copyfile(f"{LAUNCHERS}/{binary}", dst)
+        log(f"{svc}: thay bằng bản 64-bit")
+    for kind in ("base", "ext"):
+        name = f"codec2.vendor.{kind}-arm64.policy"
+        rel = f"vendor/etc/seccomp_policy/{name}"
+        copy_new(f"{POLICY}/{name}", B, rel, "vendor_configs_file")
+
+    for what, files in DROP.items():
+        for f in files:
+            if not os.path.lexists(f"{V}/{f}"):
+                die(f"vendor không có {f}")
+            os.remove(f"{V}/{f}")
+        log(f"bỏ dịch vụ 32-bit: {what}")
+    m = f"{V}/etc/vintf/manifest.xml"
+    s = read(m)
+    for hal in DROP_HALS:
+        s, n = re.subn(r"    <hal [^>]*>\s*<name>" + re.escape(hal) + r"</name>.*?</hal>\n", "",
+                       s, flags=re.S)
+        if n != 1:
+            die(f"manifest vendor: {hal} xuất hiện {n} lần")
+    write(m, s)
+
+    sub(f"{V}/default.prop", r"^ro\.zygote=zygote64_32$", "ro.zygote=zygote64")
+    for f, part in ((f"{V}/build.prop", "vendor"), (f"{B}/odm/etc/build.prop", "odm")):
+        sub(f, rf"^(ro\.{part}\.product\.cpu\.abilist)=.*$", r"\1=arm64-v8a")
+        sub(f, rf"^(ro\.{part}\.product\.cpu\.abilist32)=.*$", r"\1=")
+    rc = f"{V}/etc/init/boringssl_self_test.rc"
+    sub(rc, r"^on early-init && property:ro\.product\.cpu\.abilist32=\*\n.*\n", "")
+    sub(rc, r"^service boringssl_self_test32_vendor(?:.*\n)(?:[ \t]+.*\n)+", "")
+
+    # Thư viện 32-bit giờ không ai nạp được. Giữ lib/rfsa (chạy trên DSP) và lib/modules.
+    freed = 0
+    for sub_dir in ("", "hw", "egl", "soundfx"):
+        d = f"{V}/lib/{sub_dir}"
+        for name in os.listdir(d) if os.path.isdir(d) else []:
+            p = os.path.join(d, name)
+            if name.endswith(".so") and not os.path.islink(p) and os.path.isfile(p):
+                with open(p, "rb") as f:
+                    if f.read(5) != b"\x7fELF\x01":
+                        continue
+                freed += os.path.getsize(p)
+                os.remove(p)
+    log(f"xoá thư viện 32-bit không còn dùng: {freed >> 20} MiB")
+
+
+def framework():
+    # Zygote dừng nếu không tìm được media_profiles theo biến thể này.
+    prop = f"{T}/system/system/build.prop"
+    if "ro.media.xml_variant.codecs=" not in read(prop):
+        append(prop, "\nro.media.xml_variant.codecs=_V1_0\n")
+    if not os.path.isfile(f"{B}/odm/etc/media_profiles_V1_0.xml"):
+        die("odm thiếu media_profiles_V1_0.xml")
+    for name in ("media_codecs", "media_codecs_c2"):
+        src = f"{V}/etc/{name}.xml"
+        if os.path.isfile(src):
+            copy_new(src, B, f"vendor/etc/{name}_V1_0.xml", "vendor_configs_file")
+
+    # HyperOS 4 đòi độ sáng thấp nhất của panel <= 0.000854597, nếu không
+    # system_server dừng ở DisplayDeviceConfig (đã gặp trên Mi 10S).
+    d = f"{T}/product/etc/displayconfig"
+    n = 0
+    for f in sorted(os.listdir(d)):
+        if f.startswith("display_id_"):
+            n += sub(f"{d}/{f}", r"<value>0\.001709819</value>", "<value>0.000854597</value>",
+                     required=False)
+    log(f"hạ mức sáng tối thiểu trong {n} cấu hình màn hình")
+
+
+sepolicy()
+vndk()
+only64()
+framework()

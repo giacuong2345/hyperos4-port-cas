@@ -22,8 +22,21 @@ PDG_VER=1.3.0
 curl -fsSL "https://github.com/ssut/payload-dumper-go/releases/download/${PDG_VER}/payload-dumper-go_${PDG_VER}_linux_amd64.tar.gz" \
   | tar -xz -C "$T" payload-dumper-go
 
+# secilc (SELinuxProject): bản của Ubuntu quá cũ cho luật của Android 17
+SELINUX_SHA=1a242016414838d56dc7a865e7a563a51ddcc9d3
+if ! "$T/secilc" --help >/dev/null 2>&1; then
+  tmp="$(mktemp -d)"
+  git -C "$tmp" init -q
+  git -C "$tmp" fetch -q --depth 1 https://github.com/SELinuxProject/selinux "$SELINUX_SHA"
+  git -C "$tmp" checkout -q FETCH_HEAD
+  make -C "$tmp/libsepol/src" -j"$(nproc)" libsepol.a >/dev/null
+  gcc -O2 -I"$tmp/libsepol/include" -I"$tmp/libsepol/cil/include" "$tmp/secilc/secilc.c" \
+    "$tmp/libsepol/src/libsepol.a" -o "$T/secilc"
+  rm -rf "$tmp"
+fi
+
 chmod +x "$T"/* 2>/dev/null || true
-for t in payload-dumper-go extract.erofs mkfs.erofs lpmake lpunpack simg2img img2simg; do
+for t in secilc payload-dumper-go extract.erofs mkfs.erofs lpmake lpunpack simg2img img2simg; do
   if [ -x "$T/$t" ] || command -v "$t" >/dev/null; then echo "  ok  $t"; else echo "  THIEU $t"; missing=1; fi
 done
 [ -z "${missing:-}" ] || { echo "Thiếu công cụ, xem log ở trên."; exit 1; }

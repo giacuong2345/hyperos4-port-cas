@@ -10,7 +10,7 @@ Port **HyperOS 4 (Android 17)** lên **Xiaomi Mi 10 Ultra (cas, SM8250)**.
 | Lấy từ | Phân vùng |
 |---|---|
 | **ROM nguồn** (OTA HyperOS 4 của máy khác, có `payload.bin`) | `system`, `system_ext`, `product`, `mi_ext` |
-| **ROM gốc** (ROM đang chạy được trên cas, vd. bản port HyperOS 3) | `vendor`, `odm` (giữ nguyên), VNDK apex, `device_features`, `displayconfig`, overlay của cas |
+| **ROM gốc** (ROM đang chạy được trên cas, vd. bản port HyperOS 3) | `vendor`, `odm` (sửa bằng `scripts/legacy_vendor.py`), VNDK apex, `MiuiCamera`, `device_features`, `displayconfig`, overlay của cas |
 | **Máy đang chạy** | boot/kernel **không bị ghi đè**: giữ kernel [Streak](https://github.com/giacuong2345/android_kernel_xiaomi_hyperos3) |
 
 Quy trình (`scripts/port.sh`):
@@ -77,8 +77,14 @@ Script chỉ đọc thông tin, không ghi gì vào máy.
 - Nên dùng máy **Snapdragon** đã có HyperOS 4 chính thức. Bản port cho thyme (cùng chip SM8250) dùng **Xiaomi 18 Pro Max (`madrid`)**. Đã thử **Xiaomi 15 (`dada`) Global** (Snapdragon 8 Elite), OTA đầy đủ `OS4.0.2.0.XOCMIXM`. Tránh các máy dùng chip XRING của Xiaomi.
 - Nhập link OTA đầy đủ (full OTA, có `payload.bin`), không dùng OTA gia tăng.
 
-- **Kết quả với `dada`: không dùng được với vendor hiện tại của cas.** Vendor cas dùng VNDK 30, sepolicy 30.0 và có dịch vụ 32-bit (gồm audio); system của `dada` chỉ có 64-bit và không có `mapping/30.0.cil`. `scripts/compat_check.py` dừng build trong trường hợp này. Các zip `dada` build trước khi có bước kiểm tra này: **không flash**.
-- Kernel 4.19 thấp hơn mức 5.10 mà bộ nạp BPF của Android 17 yêu cầu, nên phần mạng có thể lỗi. Script chỉ cảnh báo, chưa xử lý.
+- **`dada` trên vendor gốc của cas: đã build được, chưa chạy thử trên máy.** System của `dada` chỉ có 64-bit, vendor cas dùng VNDK 30, sepolicy 30.0 và vài dịch vụ 32-bit. `scripts/legacy_vendor.py` nối hai bên:
+  - thêm VNDK 30, bảng ánh xạ SELinux 30.0, nhãn và luật `/dev/ion` (chỉ những luật ROM gốc đã có);
+  - thay dịch vụ âm thanh và Codec2 32-bit bằng bản 64-bit (`devices/cas/launchers`), kèm bộ lọc syscall arm64;
+  - bỏ dịch vụ chỉ có 32-bit: **Miracast, SIM ảo Xiaomi, OMX, MediaCas, antdtx**.
+- `scripts/compat_check.py` biên dịch luật SELinux như `init` làm và dừng build nếu ROM chắc chắn không khởi động được. Các zip `dada` build trước khi có bước này: **không flash**.
+- Kernel 4.19 thấp hơn mức 5.10 của bộ nạp BPF Android 17. Kernel Streak báo `5.15.207` cho riêng `netbpfload`, `bpfloader`, `netd`, `uprobestats` nên qua được bước kiểm tra phiên bản; chương trình BPF có nạp được hết hay không thì phải thử trên máy.
+- Vân tay dưới màn hình: ROM gốc dùng dịch vụ `cas-fod` viết riêng cho Android 15, không mang sang được, nên có thể chưa hoạt động.
+- App bỏ để giảm dung lượng nằm trong `scripts/debloat.txt`.
 
 ## Điểm chưa kiểm chứng
 - `tools/setup_tools.sh` tải công cụ từ `toraidl/hyperos_port` (ghim theo commit) và `payload-dumper-go` 1.3.0. Lần chạy workflow đầu tiên sẽ cho biết các nguồn này có tải được không.
