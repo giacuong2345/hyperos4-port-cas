@@ -167,6 +167,22 @@ def vndk():
     log(f"khai báo VNDK {ver}")
 
 
+def vintf():
+    """Khai báo để Build.isBuildConsistent() khớp vendor cũ. Thiếu thì mỗi lần mở máy
+    hiện "Đã xảy ra sự cố nội bộ với thiết bị của bạn"."""
+    ver = read(f"{V}/etc/selinux/plat_sepolicy_vers.txt").strip()
+    m = f"{T}/system/system/etc/vintf/compatibility_matrix.device.xml"
+    # Bảng ánh xạ của phiên bản này đã được thêm trong sepolicy().
+    if f"<sepolicy-version>{ver}</sepolicy-version>" not in read(m):
+        sub(m, r"^( *)(</sepolicy>)",
+            rf"\1    <sepolicy-version>{ver}</sepolicy-version>\n\1\2")
+    # Android 17 đã bỏ dịch vụ này; không file nào trong vendor còn dùng tới.
+    sub(f"{V}/etc/vintf/compatibility_matrix.xml",
+        r'optional="false"(>\s*<name>android\.frameworks\.schedulerservice</name>)',
+        r'optional="true"\1')
+    log(f"khai báo VINTF: SELinux {ver}, schedulerservice không bắt buộc")
+
+
 def only64():
     for svc, binary in (("android.hardware.audio.service", "audio_service"),
                         ("vendor.qti.media.c2@1.0-service", "c2_service")):
@@ -486,6 +502,7 @@ def framework():
 
 sepolicy()
 vndk()
+vintf()
 only64()
 ueventd()
 storage_key()

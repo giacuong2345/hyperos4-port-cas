@@ -61,6 +61,19 @@ def compile_policy(tree, vendor, ver):
     return "" if r.returncode == 0 else (r.stderr + r.stdout)[-800:]
 
 
+def missing_framework_hals(tree, vendor):
+    """HAL khung mà vendor bắt buộc phải có nhưng system không khai báo."""
+    have = ""
+    for part in ("system/system", "system_ext", "product"):
+        d = f"{tree}/{part}/etc/vintf"
+        have += read(f"{d}/manifest.xml")
+        for f in os.listdir(f"{d}/manifest") if os.path.isdir(f"{d}/manifest") else []:
+            have += read(f"{d}/manifest/{f}")
+    need = re.findall(r'<hal[^>]*optional="false"[^>]*>\s*<name>([^<]+)</name>',
+                      read(f"{vendor}/etc/vintf/compatibility_matrix.xml"))
+    return [n for n in need if f"<name>{n}</name>" not in have]
+
+
 def main():
     tree, vendor, bpf_ok = sys.argv[1:4]
     system = os.path.join(tree, "system/system")
@@ -89,6 +102,13 @@ def main():
     level = re.search(r'target-level="(\d+)"', read(f"{vendor}/etc/vintf/manifest.xml"))
     if level and not os.path.isfile(f"{system}/etc/vintf/compatibility_matrix.{level[1]}.xml"):
         warnings.append(f"system đã bỏ VINTF level {level[1]} của vendor")
+
+    # Build.isBuildConsistent(): sai thì máy báo "sự cố nội bộ" mỗi lần khởi động
+    if ver and f"<sepolicy-version>{ver}</sepolicy-version>" not in \
+            read(f"{system}/etc/vintf/compatibility_matrix.device.xml"):
+        errors.append(f"VINTF của system không nhận sepolicy {ver}")
+    for hal in missing_framework_hals(tree, vendor):
+        errors.append(f"vendor bắt buộc có {hal} nhưng system không khai báo")
 
     # Android 17 bỏ đường dẫn cũ /vendor/ueventd.rc; thiếu quyền /dev là treo ở logo
     for part in (vendor, f"{os.path.dirname(vendor)}/odm"):
