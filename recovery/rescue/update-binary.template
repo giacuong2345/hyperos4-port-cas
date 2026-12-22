@@ -1,0 +1,73 @@
+#!/sbin/sh
+# Zip cứu hộ cho Mi 10 Ultra (cas): gom log khởi động rồi dọn cờ của Android 17.
+# Không ghi vào phân vùng hệ thống, không đụng /metadata/vold (khoá mã hoá dữ liệu).
+umask 077
+PATH=/sbin:/system/bin:/system/xbin:$PATH
+export PATH
+OUT=/proc/self/fd/$2
+ui_print() { printf 'ui_print %s\nui_print\n' "$1" > "$OUT"; }
+abort() { ui_print "ERROR: $1"; exit 1; }
+[ "$(getprop ro.product.device)" = cas ] || abort 'This zip is for Mi 10 Ultra (cas) only.'
+CLEAN=@@CLEAN@@
+W=/tmp/cas-rescue.$$
+mkdir "$W" "$W/log" || abort 'Cannot create working directory.'
+trap 'rm -rf "$W"' 0
+L=$W/log
+
+is_mounted() { grep -q " $1 " /proc/mounts; }
+
+ui_print 'Mi 10 Ultra rescue: collecting boot logs'
+cp /sys/fs/pstore/* "$L/" 2>/dev/null
+B=/dev/block/bootdevice/by-name
+mkdir -p "$W/cache"
+if mount -t ext4 -o ro,noload "$B/cache" "$W/cache" 2>/dev/null; then
+    cp -r "$W/cache/bootlog" "$L/" 2>/dev/null
+    umount "$W/cache"
+elif [ -d /cache/bootlog ]; then
+    cp -r /cache/bootlog "$L/"
+fi
+MM=0
+if ! is_mounted /metadata; then
+    mkdir -p /metadata
+    mount -t ext4 "$B/metadata" /metadata 2>/dev/null && MM=1
+fi
+if is_mounted /metadata; then
+    ls -lR /metadata > "$L/metadata_list.txt" 2>&1
+else
+    ui_print 'Metadata is not mounted; flags were not cleaned.'
+fi
+{ getprop; cat /proc/mounts; ls -l "$B/"; } > "$L/recovery.txt" 2>&1
+[ -d /data/tombstones ] && cp -r /data/tombstones "$L/" 2>/dev/null
+[ -d /data/system/dropbox ] && cp -r /data/system/dropbox "$L/" 2>/dev/null
+
+DST=
+for d in /sdcard /data/media/0 /external_sd /usb_otg; do
+    [ -d "$d" ] && [ -w "$d" ] && { DST=$d; break; }
+done
+if [ -n "$DST" ]; then
+    F=$DST/cas_bootlog_$(date +%Y%m%d_%H%M%S).tar.gz
+    if tar -czf "$F" -C "$W" log 2>/dev/null && [ -s "$F" ]; then
+        chmod 644 "$F"
+        ui_print "Logs saved: $F"
+    else
+        rm -f "$F"
+        ui_print 'Could not save the logs.'
+    fi
+else
+    ui_print 'No storage found for the logs.'
+fi
+
+if [ "$CLEAN" = 1 ] && is_mounted /metadata; then
+    if [ -d /metadata/aconfig ]; then
+        N=/metadata/aconfig_hos4
+        [ -e "$N" ] && N=$N.$(date +%s)
+        mv /metadata/aconfig "$N" && ui_print 'Android 17 flags moved away. Now you can boot HyperOS 3.' ||
+            ui_print 'Could not move the Android 17 flags.'
+    else
+        ui_print 'No Android 17 flags to clean.'
+    fi
+fi
+sync
+[ "$MM" = 1 ] && umount /metadata
+ui_print 'Done. Data and encryption keys were not changed.'
+exit 0

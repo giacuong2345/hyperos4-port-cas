@@ -1,0 +1,18 @@
+# /cache của HyperOS trỏ sang /data/cache nên phân vùng cache thật đang để trống.
+on post-fs
+    mkdir /mnt/cas_log 0751 root root
+    mount ext4 /dev/block/bootdevice/by-name/cache /mnt/cas_log nosuid nodev noexec noatime
+    restorecon /mnt/cas_log
+    mkdir /mnt/cas_log/bootlog 0770 system log
+    chown system log /mnt/cas_log/bootlog
+    restorecon_recursive /mnt/cas_log/bootlog
+    start cas_bootlog
+
+service cas_bootlog /system/bin/sh /system_ext/bin/cas_bootlog.sh
+    class late_start
+    user system
+    group system log
+    capabilities SYSLOG
+    seclabel u:r:cas_bootlog:s0
+    disabled
+    oneshot

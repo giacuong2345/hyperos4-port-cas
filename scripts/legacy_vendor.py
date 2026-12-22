@@ -194,6 +194,35 @@ def only64():
     log(f"xoá thư viện 32-bit không còn dùng: {freed >> 20} MiB")
 
 
+def ueventd():
+    """Android 17 chỉ còn đọc /vendor/etc/ueventd.rc. Vendor của cas để file ở đường
+    dẫn cũ /vendor/ueventd.rc nên mọi quyền /dev bị bỏ qua: keymaster không mở được
+    /dev/qseecom, vold chờ khoá giải mã mãi và máy đứng ở logo Mi."""
+    for part in ("vendor", "odm"):
+        old, rel = f"{B}/{part}/ueventd.rc", f"{part}/etc/ueventd.rc"
+        if not os.path.isfile(old):
+            continue
+        if os.path.lexists(f"{B}/{rel}"):
+            die(f"{part} có cả hai file ueventd.rc, cần gộp tay")
+        copy_new(old, B, rel, "vendor_configs_file")
+        log(f"/{rel} <- /{part}/ueventd.rc")
+    if "/dev/qseecom" not in read(f"{V}/etc/ueventd.rc"):
+        die("ueventd.rc của vendor không có quyền /dev/qseecom")
+
+
+def bootlog():
+    """Lưu log khởi động vào phân vùng cache để còn đọc được khi máy không lên."""
+    src = os.path.join(os.path.dirname(POLICY.rstrip("/")), "bootlog")
+    copy_new(f"{src}/cas_bootlog.sh", T, "system_ext/bin/cas_bootlog.sh", "system_file")
+    copy_new(f"{src}/cas_bootlog.rc", T, "system_ext/etc/init/cas_bootlog.rc", "system_file")
+    sel = f"{T}/system_ext/etc/selinux"
+    append(f"{sel}/system_ext_sepolicy.cil", "\n" + read(f"{src}/cas_bootlog.cil"))
+    append(f"{sel}/system_ext_file_contexts",
+           "\n/mnt/cas_log u:object_r:cache_file:s0\n"
+           "/mnt/cas_log/bootlog(/.*)? u:object_r:cas_bootlog_file:s0\n")
+    log("dịch vụ tự lưu log khởi động")
+
+
 def fingerprint():
     """Dịch vụ vân tay dưới màn hình của ROM gốc: chạm vào vùng cảm biến thì chiếu
     đốm sáng rồi báo màn hình đã sẵn sàng. Nó chỉ chịu chạy trên SDK 35; các hàm hệ
@@ -273,6 +302,8 @@ def framework():
 sepolicy()
 vndk()
 only64()
+ueventd()
+bootlog()
 fingerprint()
 camera()
 framework()

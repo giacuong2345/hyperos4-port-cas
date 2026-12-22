@@ -90,6 +90,11 @@ def main():
     if level and not os.path.isfile(f"{system}/etc/vintf/compatibility_matrix.{level[1]}.xml"):
         warnings.append(f"system đã bỏ VINTF level {level[1]} của vendor")
 
+    # Android 17 bỏ đường dẫn cũ /vendor/ueventd.rc; thiếu quyền /dev là treo ở logo
+    for part in (vendor, f"{os.path.dirname(vendor)}/odm"):
+        if os.path.isfile(f"{part}/ueventd.rc") and not os.path.isfile(f"{part}/etc/ueventd.rc"):
+            errors.append(f"{part}/ueventd.rc nằm ở đường dẫn cũ, ueventd mới sẽ không đọc")
+
     # libmedia: thiếu file này thì zygote sập ngay khi nạp lớp, máy treo logo
     variant = prop(f"{system}/build.prop", "ro.media.xml_variant.codecs")
     if not variant or not os.path.isfile(f"{vendor}/etc/media_profiles{variant}.xml"):

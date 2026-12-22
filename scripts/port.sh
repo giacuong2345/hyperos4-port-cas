@@ -379,8 +379,11 @@ cp "$ROOT/recovery/NOTICE.txt" "$PKG/NOTICE.txt"
   echo "super_size=$SUPER_SIZE"; echo "vndk=${VNDK:-none}"; echo "mi_ext=$([ "$MI_EXT_SEPARATE" = 1 ] && echo partition || echo merged)"; } > "$PKG/port_info.txt"
 
 mkdir -p "$OUT"
-# ảnh đã nén sẵn (EROFS/sparse) nên lưu không nén (-0); zip tự dùng ZIP64 khi >4 GB
-(cd "$PKG" && zip -q -r -0 "$OUT/$NAME.zip" META-INF images NOTICE.txt port_info.txt)
+# EROFS dùng lz4 nên deflate vẫn giảm thêm được; trình cài đặt giải nén được deflate.
+# zip tự dùng ZIP64 khi >4 GB
+(cd "$PKG" && zip -q -r -6 "$OUT/$NAME.zip" META-INF images NOTICE.txt port_info.txt)
 rm -rf "$PKG"
 (cd "$OUT" && sha256sum "$NAME.zip" > "$NAME.zip.sha256")
+# zip nhỏ để gom log và để quay về HyperOS 3
+sh "$ROOT/recovery/rescue/build.sh" "$OUT"
 log "Xong: $OUT/$NAME.zip ($(du -h "$OUT/$NAME.zip" | cut -f1))"
