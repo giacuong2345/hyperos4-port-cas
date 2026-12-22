@@ -131,6 +131,14 @@ def main():
     if prop(f"{vendor}/build.prop", "debug.stagefright.c2inputsurface") != "-1":
         errors.append("thiếu debug.stagefright.c2inputsurface=-1: quay video sẽ tìm OMX đã bị bỏ")
 
+    # init chọn mediaserver32/64 theo thuộc tính này; trỏ vào file không có thì media.player chết
+    use64 = prop(f"{vendor}/build.prop", "ro.mediaserver.64b.enable") or "false"
+    rc = f"{system}/etc/init/hw/mediaserver.64bit_{use64}.rc"
+    m = re.search(r"^service media /system/(\S+)", read(rc), re.M) if os.path.isfile(rc) else None
+    if not m or not os.path.isfile(f"{system}/{m.group(1)}"):
+        errors.append(f"dịch vụ media trỏ vào file không tồn tại ({m.group(1) if m else rc}): "
+                      "không phát và không quay được video")
+
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
 

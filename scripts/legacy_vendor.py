@@ -213,6 +213,9 @@ def only64():
     write(m, s)
 
     sub(f"{V}/default.prop", r"^ro\.zygote=zygote64_32$", "ro.zygote=zygote64")
+    # Mặc định của mediaserver_dynamic_QCOM.rc là mediaserver32, file không có trong donor:
+    # thiếu thuộc tính này thì media.player không bao giờ chạy, hỏng cả phát lẫn quay video.
+    append(f"{V}/build.prop", "\nro.mediaserver.64b.enable=true\n")
     for f, part in ((f"{V}/build.prop", "vendor"), (f"{B}/odm/etc/build.prop", "odm")):
         sub(f, rf"^(ro\.{part}\.product\.cpu\.abilist)=.*$", r"\1=arm64-v8a")
         sub(f, rf"^(ro\.{part}\.product\.cpu\.abilist32)=.*$", r"\1=")
