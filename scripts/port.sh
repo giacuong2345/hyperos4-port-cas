@@ -46,12 +46,18 @@ fetch() { # <nguồn> <đích>
   esac
 }
 log "1/7 Tải ROM"
+# Chỉ để đọc, không đóng gói: luật SELinux cũ, VNDK apex, file riêng của cas
+BASE_EXTRA="system system_ext product"
 # CACHE_DIR: nếu đặt, phần lấy từ ROM gốc (vendor, odm, boot...) được giữ lại
 # theo URL/đường dẫn ROM gốc; lần sau dùng lại, khỏi tải 5-6 GB.
 BASE_KEY="$(printf '%s' "$BASE_ROM" | sha256sum | cut -c1-16)"
 BASE_CACHE=""
 if [ -n "${CACHE_DIR:-}" ]; then
   BASE_CACHE="$CACHE_DIR/base-$BASE_KEY"
+  # cache cũ có thể thiếu phân vùng mới cần tới: coi như chưa có
+  for p in $BASE_PARTITIONS $BASE_EXTRA; do
+    [ -f "$BASE_CACHE/base/$p.img" ] || rm -f "$BASE_CACHE/.done"
+  done
   [ -f "$BASE_CACHE/.done" ] || { rm -rf "$CACHE_DIR"/base-*; BASE_CACHE_MISS=1; }
 fi
 if [ -n "$BASE_CACHE" ] && [ -z "${BASE_CACHE_MISS:-}" ]; then
@@ -95,7 +101,7 @@ get_images() {
     if file "$dst/$p.img" | grep -qi sparse; then simg2img "$dst/$p.img" "$dst/$p.raw" && mv "$dst/$p.raw" "$dst/$p.img"; fi
   done
 }
-log "2/7 Lấy phân vùng: nguồn ($PORT_PARTITIONS), gốc ($BASE_PARTITIONS system_ext product)"
+log "2/7 Lấy phân vùng: nguồn ($PORT_PARTITIONS), gốc ($BASE_PARTITIONS $BASE_EXTRA)"
 get_images "$WORK/dl/port.zip" "$WORK/port" $PORT_PARTITIONS
 rm -f "$WORK/dl/port.zip"            # tiết kiệm ổ đĩa
 if [ -n "$BASE_CACHE" ] && [ -z "${BASE_CACHE_MISS:-}" ]; then
@@ -103,8 +109,7 @@ if [ -n "$BASE_CACHE" ] && [ -z "${BASE_CACHE_MISS:-}" ]; then
   BASE_SUPER_SIZE="$(cat "$BASE_CACHE/super_size" 2>/dev/null || true)"
   rm -rf "$BASE_CACHE"   # đã chuyển sang WORK; bước cuối sẽ ghi lại
 else
-# system_ext/product của ROM gốc chỉ dùng để lấy VNDK apex và file riêng của cas
-get_images "$WORK/dl/base.zip" "$WORK/base" $BASE_PARTITIONS system_ext product '?mi_ext'
+get_images "$WORK/dl/base.zip" "$WORK/base" $BASE_PARTITIONS $BASE_EXTRA '?mi_ext'
 # boot/dtbo/vbmeta của ROM gốc: đưa nguyên vào gói TWRP (giống trạng thái
 # máy đang chạy). boot sẽ được thay kernel nếu có KERNEL_ZIP.
 mkdir -p "$WORK/flash"
@@ -184,9 +189,9 @@ extract_part() { # <img> <thư mục ra>
 log "3/7 Giải nén"
 for p in $PORT_PARTITIONS; do extract_part "$WORK/port/$p.img" "$WORK/tree"; rm -f "$WORK/port/$p.img"; done
 mkdir -p "$WORK/basetree"
-for p in system_ext product; do
+for p in $BASE_EXTRA; do
   if is_erofs "$WORK/base/$p.img"; then extract_part "$WORK/base/$p.img" "$WORK/basetree"; rm -f "$WORK/base/$p.img"
-  else log "  (bỏ qua $p của ROM gốc: không phải EROFS)"; fi
+  else die "$p của ROM gốc không phải EROFS"; fi
 done
 # vendor/odm của cas: sửa ở bước 4e cho chạy được với system chỉ 64-bit
 for p in vendor odm; do
