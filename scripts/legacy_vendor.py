@@ -210,6 +210,52 @@ def ueventd():
         die("ueventd.rc của vendor không có quyền /dev/qseecom")
 
 
+def storage_key():
+    """Keymaster 4.0 của Qualcomm chỉ cho xuất khoá mã hoá dữ liệu khi lúc tạo có nhãn
+    riêng FBE_ICE (16201). vold của ROM gốc có gửi, vold của Android 17 chỉ gửi
+    STORAGE_KEY (722) nên bước enablefilecrypto lỗi UNSUPPORTED_KEY_FORMAT và máy tự
+    vào recovery. libkm_compat mới vẫn chuyển FBE_ICE xuống HAL, chỉ cần đổi nhãn."""
+    storage, ice = 0x2D2, 0x3F49
+
+    def movz(reg, imm):
+        return (0x52800000 | imm << 5 | reg).to_bytes(4, "little")
+
+    def tag_sites(data, tag):
+        """Vị trí các lệnh mov wN, #tag mà ngay sau đó có movk wN, #0x7000, lsl #16."""
+        out = []
+        for reg in range(31):
+            movk = (0x72A00000 | 0x7000 << 5 | reg).to_bytes(4, "little")
+            i = data.find(movz(reg, tag))
+            while i >= 0:
+                if i % 4 == 0 and movk in (data[j:j + 4] for j in range(i + 4, i + 20, 4)):
+                    out.append((i, reg))
+                i = data.find(movz(reg, tag), i + 1)
+        return out
+
+    def load(path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    if not tag_sites(load(f"{B}/system/system/bin/vold"), ice):
+        die("vold của ROM gốc không dùng FBE_ICE, cần xem lại cách vá khoá lưu trữ")
+    if not tag_sites(load(f"{T}/system/system/lib64/libkm_compat.so"), ice):
+        die("libkm_compat của ROM nguồn không còn hiểu FBE_ICE")
+    path = f"{T}/system/system/bin/vold"
+    data = load(path)
+    if tag_sites(data, ice):
+        log("vold của ROM nguồn đã có FBE_ICE")
+        return
+    sites = tag_sites(data, storage)
+    if len(sites) != 1:
+        die(f"vold: cần đúng 1 chỗ gán STORAGE_KEY, thấy {len(sites)}")
+    off, reg = sites[0]
+    with open(path + ".tmp", "wb") as f:
+        f.write(data[:off] + movz(reg, ice) + data[off + 4:])
+    shutil.copymode(path, path + ".tmp")
+    os.replace(path + ".tmp", path)
+    log("vold tạo khoá lưu trữ bằng nhãn FBE_ICE của Qualcomm")
+
+
 def bootlog():
     """Lưu log khởi động vào phân vùng cache để còn đọc được khi máy không lên."""
     src = os.path.join(os.path.dirname(POLICY.rstrip("/")), "bootlog")
@@ -303,6 +349,7 @@ sepolicy()
 vndk()
 only64()
 ueventd()
+storage_key()
 bootlog()
 fingerprint()
 camera()
