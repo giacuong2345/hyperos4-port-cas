@@ -344,9 +344,13 @@ float WhitePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool cr
         }
     if (n < all / 50) return 0;   // không có gì trắng để so
     auto mid = [n](const std::vector<int> &t) { int i = 0; for (int s = 0; (s += t[i]) * 2 < n;) i++; return i - 128.f; };
-    // Mốc: áo trắng của ảnh mẫu, Cb -2, Cr +4, lấy một nửa để ảnh thường không ám hồng.
-    const float db = std::clamp((-1 - mid(hb)) * .7f, -7.f, 7.f) * strength;
-    const float dr = std::clamp((2 - mid(hr)) * .7f, -7.f, 7.f) * strength;
+    // Các mảng trắng lệch màu khác nhau (đèn lạnh một bên, tường màu hắt một bên) thì không có một
+    // mức chỉnh chung nào đúng: càng khác nhau càng chỉnh ít.
+    auto part = [n](const std::vector<int> &t, float q) { int i = 0; for (float s = 0; (s += t[i]) < n * q;) i++; return (float)i; };
+    const float wide = std::max(part(hb, .85f) - part(hb, .15f), part(hr, .85f) - part(hr, .15f));
+    strength *= 1 - step(wide, 5, 11);
+    const float db = std::clamp((-.5f - mid(hb)) * .6f, -5.f, 5.f) * strength;
+    const float dr = std::clamp((1 - mid(hr)) * .6f, -5.f, 5.f) * strength;
     int tb[256], tr[256];   // ánh sáng ám màu làm lệch theo độ sáng của điểm ảnh
     for (int l = 0; l < 256; l++) {
         const float k = std::min(l / 200.f, 1.f) * 256;

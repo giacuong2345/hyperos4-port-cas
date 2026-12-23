@@ -1,6 +1,6 @@
 // Đứng trước thư viện xoá phông gốc của cas trong bộ camera (libmialgoengine.so).
 //
-// patch_engine.py đổi tên thư viện mà bộ camera gọi sang thư viện này và để trống hai hàm làm
+// patch_engine.py đổi tên thư viện mà bộ camera gọi sang thư viện này và để trống bốn hàm làm
 // đẹp, nên các hàm dưới đây được gọi trước. Hàm nào cũng gọi bản gốc; phần thêm vào lỗi thì
 // ảnh vẫn ra như bản gốc.
 #include <android/log.h>
@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "depth.h"
+#include "enhance.h"
 #include "skin.h"
 #include "skin_net.h"
 
@@ -138,7 +139,7 @@ EXPORT int MIALGO_CaptureGetDepthProc(void **h, uint8_t *blob, int size, s_AlgoB
 }
 
 // ---------------------------------------------------------------- làm đẹp
-// Hai hàm này nằm trong chính libmialgoengine.so. Địa chỉ gốc tính từ hàm now_ms cạnh đó;
+// Các hàm này nằm trong chính libmialgoengine.so. Địa chỉ gốc tính từ hàm now_ms cạnh đó;
 // patch_engine.py kiểm khoảng cách trước khi vá.
 namespace mialgo {
 struct MiImageBuffer { int format, w, h, strideY, strideUV, pad[5]; uint8_t *y, *uv; };
@@ -147,16 +148,40 @@ struct SkinBeautifier {
     int processYUVArcsoft(MiImageBuffer *in, MiImageBuffer *out);
     void setUi9_BeautyParamsValue(bool, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
 };
+struct MiaNodeSkinBeautifier {
+    bool isNodeEnabled(void *meta);
+    void updateBeautyParams(void *meta);
+};
 }  // namespace mialgo
 extern "C" char engine_mark[] __asm__("_ZN6mialgo14SkinBeautifier6now_msEv");
 #define AT_YUV (0x5cd84 - 0x5dd18)
 #define AT_SET (0x5bd5c - 0x5dd18)
+#define AT_ON (0x5aeec - 0x5dd18)
+#define AT_UPDATE (0x5b460 - 0x5dd18)
 
-static int smooth;   // thanh "Mịn da" của app Camera
+static int smooth;     // thanh "Mịn da" của app Camera
+static bool natural;   // "Làm đẹp" đang tắt: không gọi bộ làm đẹp gốc, chỉ chạy phần thêm vào
+
+static bool always() {
+    return enabled("persist.camera.cas.auto") &&
+           (enabled("persist.camera.cas.skin") || enabled("persist.camera.cas.enhance"));
+}
+
+// Bộ camera bỏ qua cả khâu làm đẹp khi mọi thanh trượt bằng 0. Khâu này chỉ có ở ảnh chụp.
+EXPORT bool mialgo::MiaNodeSkinBeautifier::isNodeEnabled(void *meta) {
+    return ((bool (*)(MiaNodeSkinBeautifier *, void *))(engine_mark + AT_ON))(this, meta) || always();
+}
+
+EXPORT void mialgo::MiaNodeSkinBeautifier::updateBeautyParams(void *meta) {
+    ((void (*)(MiaNodeSkinBeautifier *, void *))(engine_mark + AT_UPDATE))(this, meta);
+    bool &wanted = *((bool *)this + 0x1a18);   // có thanh nào khác 0 không
+    natural = !wanted && always();
+    if (natural) wanted = true;
+}
 
 EXPORT void mialgo::SkinBeautifier::setUi9_BeautyParamsValue(bool m, int slim, int eye, int skin, int a, int b, int c, int d,
                                                              int e, int f, int g, int h, int i, int j, int k, int l) {
-    smooth = skin;
+    smooth = natural ? 40 : skin;
     static std::once_flag once;
     if (enabled("persist.camera.cas.skin")) std::call_once(once, SkinPrepare);
     using Fn = void (*)(SkinBeautifier *, bool, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
@@ -167,17 +192,24 @@ EXPORT void mialgo::SkinBeautifier::setUi9_BeautyParamsValue(bool m, int slim, i
 
 EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageBuffer *out) {
     using Fn = int (*)(SkinBeautifier *, MiImageBuffer *, MiImageBuffer *);
-    const int rc = ((Fn)(engine_mark + AT_YUV))(this, in, out);
-    if (!out || !out->y || !out->uv || (out->format != 0x23 && out->format != 0x11) || !enabled("persist.camera.cas.skin"))
-        return rc;
+    // Bộ camera đưa vào và nhận ra cùng một vùng nhớ, nên bỏ qua bộ gốc thì ảnh vẫn nguyên.
+    const bool skip = natural && in && out && in->y == out->y;
+    const int rc = skip ? 0 : ((Fn)(engine_mark + AT_YUV))(this, in, out);
+    if (!out || !out->y || !out->uv || (out->format != 0x23 && out->format != 0x11)) return rc;
     const double t = now();
     const bool crFirst = out->format == 0x11;
-    const float level = std::clamp(smooth, 0, 100) / 100.f;
-    const float white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1);
     std::vector<float> ai(256 * 256);
     const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data());
-    const float skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level,
-                                known ? ai.data() : nullptr, known == 2);
-    LOG("làm đẹp %dx%d: người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, %.0f ms", out->w, out->h, known, smooth, white, skin * 100, now() - t);
+    float white = 0, skin = 0, noise = 0;
+    if (known && enabled("persist.camera.cas.skin")) {   // không có người thì không đoán da theo màu
+        const float level = std::clamp(smooth, 0, 100) / 100.f;
+        white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1);
+        skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level, ai.data(), known == 2);
+    }
+    const double t2 = now();
+    if (enabled("persist.camera.cas.enhance"))
+        noise = EnhancePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, known ? ai.data() : nullptr);
+    LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, %.0f + %.0f ms", out->w, out->h,
+        natural ? "mặc định" : "làm đẹp", known, smooth, white, skin * 100, noise, t2 - t, now() - t2);
     return rc;
 }

@@ -1,0 +1,241 @@
+// Làm nét theo vùng, tương phản vùng và độ tươi màu.
+// Màu và độ tương phản chỉnh theo hướng ảnh cảnh của Huawei Pura 80 Pro+ (đo so với Xiaomi 17 Pro
+// trên cùng một cảnh): trời xanh đậm, cây xanh bớt vàng, vùng tối có chi tiết thì sáng lên.
+// Mảng trơn giữ nguyên để không nổi nhiễu; mép đã rõ không bị viền sáng; da làm rất nhẹ.
+#include "enhance.h"
+
+#include <algorithm>
+#include <cmath>
+#include <thread>
+#include <vector>
+
+namespace {
+using Plane = std::vector<float>;
+
+template <class F> void rows(int n, F f) {
+    const int k = 4;
+    std::vector<std::thread> t;
+    for (int i = 1; i < k; i++) t.emplace_back([=] { f((int)((int64_t)n * i / k), (int)((int64_t)n * (i + 1) / k)); });
+    f(0, n / k);
+    for (auto &x : t) x.join();
+}
+
+inline float step(float x, float a, float b) {
+    x = std::clamp((x - a) / (b - a), 0.f, 1.f);
+    return x * x * (3 - 2 * x);
+}
+
+void box(Plane &a, int w, int h, int r) {
+    Plane b(a.size());
+    const float k = 1.f / (2 * r + 1);
+    for (int y = 0; y < h; y++) {
+        const float *s = &a[(size_t)y * w];
+        float sum = 0;
+        for (int i = -r; i <= r; i++) sum += s[std::clamp(i, 0, w - 1)];
+        for (int x = 0; x < w; x++) {
+            b[(size_t)y * w + x] = sum * k;
+            sum += s[std::min(x + r + 1, w - 1)] - s[std::max(x - r, 0)];
+        }
+    }
+    Plane sum(w, 0.f);
+    for (int i = -r; i <= r; i++)
+        for (int x = 0; x < w; x++) sum[x] += b[(size_t)std::clamp(i, 0, h - 1) * w + x];
+    for (int y = 0; y < h; y++) {
+        const float *in = &b[(size_t)std::min(y + r + 1, h - 1) * w], *out = &b[(size_t)std::max(y - r, 0) * w];
+        for (int x = 0; x < w; x++) {
+            a[(size_t)y * w + x] = sum[x] * k;
+            sum[x] += in[x] - out[x];
+        }
+    }
+}
+
+const int PAD = 5;
+const float G[4] = {.28f, .22f, .11f, .03f};
+
+// Một dải dòng: chi tiết (điểm ảnh trừ bản nhoè) và mức chi tiết quanh điểm đó.
+struct Strip {
+    int w, rowsN;
+    Plane src, tmp, det, act, line;
+    void load(const uint8_t *yp, int ys, int W, int H, int y0, int y1) {
+        w = W; rowsN = y1 - y0 + 2 * PAD;
+        const size_t n = (size_t)w * rowsN;
+        src.resize(n); tmp.resize(n); det.assign(n, 0.f); act.assign(n, 0.f); line.resize(w + 8);
+        for (int j = 0; j < rowsN; j++) {
+            const uint8_t *s = yp + (size_t)std::clamp(y0 - PAD + j, 0, H - 1) * ys;
+            float *d = &src[(size_t)j * w], *t = &tmp[(size_t)j * w];
+            for (int x = 0; x < w; x++) d[x] = line[x + 3] = s[x];
+            for (int i = 0; i < 3; i++) { line[i] = s[0]; line[w + 3 + i] = s[w - 1]; }
+            const float *l = &line[3];
+            for (int x = 0; x < w; x++)
+                t[x] = G[0] * l[x] + G[1] * (l[x - 1] + l[x + 1]) + G[2] * (l[x - 2] + l[x + 2]) + G[3] * (l[x - 3] + l[x + 3]);
+        }
+        for (int j = 3; j < rowsN - 3; j++) {
+            const float *t = &tmp[(size_t)j * w], *s = &src[(size_t)j * w];
+            float *d = &det[(size_t)j * w];
+            for (int x = 0; x < w; x++)
+                d[x] = s[x] - (G[0] * t[x] + G[1] * (t[x - w] + t[x + w]) + G[2] * (t[x - 2 * w] + t[x + 2 * w]) +
+                               G[3] * (t[x - 3 * w] + t[x + 3 * w]));
+        }
+        for (int j = PAD; j < rowsN - PAD; j++) {
+            float *a = &act[(size_t)j * w];
+            for (int i = -2; i <= 2; i++) {
+                const float *d = &det[(size_t)(j + i) * w];
+                for (int x = 0; x < w; x++) a[x] += std::fabs(d[x]);
+            }
+            float *l = &line[3];
+            for (int x = 0; x < w; x++) l[x] = a[x];
+            for (int i = 1; i <= 2; i++) { l[-i] = a[0]; l[w - 1 + i] = a[w - 1]; }
+            for (int x = 0; x < w; x++) a[x] = (l[x - 2] + l[x - 1] + l[x] + l[x + 1] + l[x + 2]) * .04f;
+        }
+    }
+};
+}  // namespace
+
+float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crFirst, const float *skin) {
+    if (!yp || !uv || w < 512 || h < 512 || ys < w || uvs < w) return 0;
+    // Bản thu nhỏ cho tương phản vùng: phần chênh so với nền đã giữ mép.
+    const int q = std::max(2, std::max(w, h) / 800), W = w / q, H = h / q;
+    const size_t N = (size_t)W * H;
+    Plane Y(N), keep(N, 1.f);
+    rows(H, [&](int a, int b) {
+        for (int y = a; y < b; y++)
+            for (int x = 0; x < W; x++) {
+                int s = 0;
+                for (int j = 0; j < q; j++)
+                    for (int i = 0; i < q; i++) s += yp[(size_t)(y * q + j) * ys + x * q + i];
+                Y[(size_t)y * W + x] = (float)s / (q * q);
+            }
+    });
+    if (skin) {
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - .85f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
+        box(keep, W, H, 3);
+    }
+    const int r = std::max(8, std::max(W, H) / 40);
+    Plane m(Y), c(N), a(N), b(N);
+    for (size_t k = 0; k < N; k++) c[k] = Y[k] * Y[k];
+    box(m, W, H, r); box(c, W, H, r);
+    for (size_t k = 0; k < N; k++) {
+        const float v = std::max(c[k] - m[k] * m[k], 0.f);
+        a[k] = v / (v + 225); b[k] = m[k] * (1 - a[k]);
+    }
+    box(a, W, H, r); box(b, W, H, r);
+    // Trời đêm phải giữ tối: không nâng sáng chỗ xám hoặc ngả xanh lam, nếu không trời loang sáng quanh đèn.
+    const int cb = crFirst, cr = !crFirst;
+    Plane sky(N);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const uint8_t *z = uv + (size_t)std::min(y * q / 2, h / 2 - 1) * uvs + (size_t)(x * q / 2) * 2;
+            sky[(size_t)y * W + x] = step(z[cb] - 128.f, -5, 1);
+        }
+    box(sky, W, H, 2);
+    std::vector<float> order(Y);
+    std::nth_element(order.begin(), order.begin() + N / 2, order.end());
+    const float dark = step(105 - order[N / 2], 0, 60);   // cảnh càng tối càng nâng
+    for (size_t k = 0; k < N; k++) {
+        const float base = a[k] * Y[k] + b[k], d = Y[k] - base;
+        const float lift = 20 * dark * step(base, 10, 45) * (1 - step(base, 80, 170)) * (1 - sky[k]);
+        c[k] = (12 * std::tanh(d * .45f / 12) + lift) * keep[k];
+    }
+    // Độ nhiễu: mức chi tiết của các mảng trơn nhất.
+    std::vector<int> hist(400);
+    int total = 0;
+    {
+        Strip s;
+        for (int i = 1; i < 10; i++) {
+            const int y0 = (int)((int64_t)h * i / 10);
+            s.load(yp, ys, w, h, y0, y0 + 2);
+            for (int x = 4; x < w - 4; x += 4) {
+                const float l = s.src[(size_t)PAD * w + x];
+                if (l < 20 || l > 240) continue;
+                hist[std::min((int)(s.act[(size_t)PAD * w + x] * 40), 399)]++; total++;
+            }
+        }
+    }
+    float noise = .5f;
+    for (int i = 0, s = 0; i < 400 && total; i++)
+        if ((s += hist[i]) * 4 >= total) { noise = std::clamp((i + .5f) / 40, .15f, 4.f); break; }
+    const float lo = 2.4f * noise + .6f, hi = 6 * noise + 2, power = .9f * (1 - .5f * step(noise, 1, 3));
+    float curve[256];   // cong nhẹ: tối sâu hơn, sáng trong hơn, hai đầu giữ nguyên
+    for (int i = 0; i < 256; i++) curve[i] = 3.f * std::sin((i - 110) * 3.14159f / 110) * step((float)i, 8, 60) * (1 - step((float)i, 185, 225));
+    // Dải nào cũng phải đọc ảnh gốc ở mép dải bên cạnh, nên ghi ra bản riêng rồi mới chép về.
+    std::vector<uint8_t> out((size_t)w * h);
+    rows(h, [&](int from, int to) {
+        Strip s;
+        std::vector<float> lc(w), kp(w), add(w);
+        std::vector<int> xi(w);
+        std::vector<float> xf(w);
+        for (int x = 0; x < w; x++) {
+            const float u = std::clamp((x + .5f) / q - .5f, 0.f, W - 1.001f);
+            xi[x] = (int)u; xf[x] = u - (int)u;
+        }
+        for (int y0 = from; y0 < to; y0 += 64) {
+            const int y1 = std::min(y0 + 64, to);
+            s.load(yp, ys, w, h, y0, y1);
+            for (int y = y0; y < y1; y++) {
+                const float v = std::clamp((y + .5f) / q - .5f, 0.f, H - 1.001f), g = v - (int)v;
+                const float *c0 = &c[(size_t)(int)v * W], *c1 = c0 + W, *k0 = &keep[(size_t)(int)v * W], *k1 = k0 + W;
+                for (int x = 0; x < w; x++) {
+                    const int i = xi[x];
+                    const float f = xf[x];
+                    lc[x] = (c0[i] * (1 - f) + c0[i + 1] * f) * (1 - g) + (c1[i] * (1 - f) + c1[i + 1] * f) * g;
+                    kp[x] = (k0[i] * (1 - f) + k0[i + 1] * f) * (1 - g) + (k1[i] * (1 - f) + k1[i + 1] * f) * g;
+                }
+                const size_t o = (size_t)(y - y0 + PAD) * w;
+                const float *S = &s.src[o], *D = &s.det[o], *A = &s.act[o];
+                for (int x = 0; x < w; x++) {
+                    // Mép vốn đã gắt thì tăng ít, tránh viền.
+                    const float gain = power * step(A[x], lo, hi) * (1 - .6f * step(A[x], 9, 20)) * kp[x];
+                    add[x] = std::clamp(D[x] * gain, -14.f, 11.f);
+                }
+                uint8_t *O = &out[(size_t)y * w];
+                for (int x = 0; x < w; x++) {
+                    const int l = std::max(x - 1, 0), e = std::min(x + 1, w - 1);
+                    const float mx = std::max({S[l], S[x], S[e], S[x - w], S[x + w]}), mn = std::min({S[l], S[x], S[e], S[x - w], S[x + w]});
+                    const float t = std::clamp(S[x] + add[x], mn - 5, mx + 4) + lc[x] + curve[(int)S[x]] * kp[x];
+                    O[x] = (uint8_t)std::clamp(t + .5f, 0.f, 255.f);
+                }
+            }
+        }
+    });
+    rows(h, [&](int from, int to) {
+        for (int y = from; y < to; y++) std::copy_n(&out[(size_t)y * w], w, yp + (size_t)y * ys);
+    });
+    // Màu theo sắc: bảng tra (Cb, Cr) -> độ lệch, đơn vị 1/8. Màu gần xám và màu đã rất đậm giữ nguyên.
+    struct Shift { int8_t b, r; };
+    // Bảng thứ hai cho chỗ tối: trời đêm nhạt màu vẫn được làm xanh, còn rèm, tường xám thì không.
+    std::vector<Shift> table(2 * 256 * 256);
+    for (int m = 0; m < 2; m++)
+        for (int i = 0; i < 256; i++)
+            for (int j = 0; j < 256; j++) {
+                const float b = i - 128.f, t = j - 128.f, sat = std::hypot(b, t), hue = std::atan2(t, b) * 57.2958f;
+                auto near = [hue](float mid, float half) {
+                    return 1 - step(std::fabs(std::remainder(hue - mid, 360.f)), half * .5f, half);
+                };
+                const float blue = near(-38, 45), green = near(165, 38), red = near(114, 24);
+                const float on = (m ? step(sat, 7 - 2 * blue, 18 - 6 * blue) : step(sat, 7, 18)) * (1 - step(sat, 55, 95));
+                const float gain = 1 + on * (.10f + (m ? .75f : .28f) * blue + .12f * green - .03f * red);
+                const float turn = on * (3 * blue * step(-37 - hue, -8, 8) + 8 * near(148, 26)) / 57.2958f;
+                const float cs = std::cos(turn) * gain, sn = std::sin(turn) * gain;
+                table[(size_t)m << 16 | i << 8 | j] = {(int8_t)std::clamp(std::lround((b * cs - t * sn - b) * 8), -127l, 127l),
+                                                      (int8_t)std::clamp(std::lround((b * sn + t * cs - t) * 8), -127l, 127l)};
+            }
+    float night[256];
+    for (int i = 0; i < 256; i++) night[i] = dark * (1 - step((float)i, 45, 95));
+    rows(h / 2, [&](int from, int to) {
+        for (int y = from; y < to; y++) {
+            uint8_t *z = uv + (size_t)y * uvs;
+            const uint8_t *l = yp + (size_t)y * 2 * ys;
+            const float *k0 = &keep[(size_t)std::min(y * 2 / q, H - 1) * W];
+            for (int x = 0; x + 1 < w; x += 2) {
+                const size_t at = (size_t)z[x + cb] * 256 + z[x + cr];
+                const Shift s = table[at], d = table[at + 65536];
+                const float e = night[l[x]], sb = s.b + (d.b - s.b) * e, sr = s.r + (d.r - s.r) * e;
+                const float k = k0[std::min(x / q, W - 1)] / 8, n = ((x * 97 + y * 57) & 255) / 256.f;
+                z[x + cb] = (uint8_t)std::clamp(z[x + cb] + sb * k + n, 0.f, 255.f);
+                z[x + cr] = (uint8_t)std::clamp(z[x + cr] + sr * k + n, 0.f, 255.f);
+            }
+        }
+    });
+    return noise;
+}

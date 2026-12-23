@@ -4,7 +4,7 @@
 patch_engine.py <libmialgoengine.so gốc> <file ra>
 
 - Đổi tên thư viện xoá phông trong danh sách cần nạp (cùng độ dài, thư viện mới tự nạp bản gốc).
-- Đánh dấu hai hàm làm đẹp là "không có ở đây" trong bảng ký hiệu để lời gọi nối sang thư viện
+- Đánh dấu bốn hàm làm đẹp là "không có ở đây" trong bảng ký hiệu để lời gọi nối sang thư viện
   mới; mã gốc vẫn nằm nguyên chỗ cũ và được thư viện mới gọi lại.
 """
 import os
@@ -15,7 +15,9 @@ OLD, NEW = b"libmiphone_bokeh_proc.so\0", b"libmiphone_bokeh_xi15.so\0"
 # tên: địa chỉ mà shim.cpp tính theo
 KEEP = {b"_ZN6mialgo14SkinBeautifier6now_msEv": 0x5DD18}
 HOOK = {b"_ZN6mialgo14SkinBeautifier17processYUVArcsoftEPNS_13MiImageBufferES2_": 0x5CD84,
-        b"_ZN6mialgo14SkinBeautifier24setUi9_BeautyParamsValueEbiiiiiiiiiiiiiii": 0x5BD5C}
+        b"_ZN6mialgo14SkinBeautifier24setUi9_BeautyParamsValueEbiiiiiiiiiiiiiii": 0x5BD5C,
+        b"_ZN6mialgo21MiaNodeSkinBeautifier13isNodeEnabledEPv": 0x5AEEC,
+        b"_ZN6mialgo21MiaNodeSkinBeautifier18updateBeautyParamsEPv": 0x5B460}
 
 
 def die(msg):
