@@ -510,6 +510,8 @@ def codecs():
     # dịch vụ Codec2 của vendor là HIDL: không có -1 thì mặt phẳng đầu vào của bộ mã hoá
     # vẫn đi tìm OMX, hỏng quay video và quay màn hình
     append(f"{V}/build.prop", "\ndebug.stagefright.c2inputsurface=-1\n")
+    # mức 1 (thời còn OMX) chỉ cho qua avc.decoder/avc.encoder, bỏ HEVC, VP9 và bản secure
+    sub(f"{V}/build.prop", r"^debug\.stagefright\.ccodec=1$", "debug.stagefright.ccodec=4")
     log(f"khai {len(done)} bộ mã hoá/giải mã phần cứng cho Codec2")
 
 

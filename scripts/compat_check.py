@@ -131,6 +131,10 @@ def main():
     if prop(f"{vendor}/build.prop", "debug.stagefright.c2inputsurface") != "-1":
         errors.append("thiếu debug.stagefright.c2inputsurface=-1: quay video sẽ tìm OMX đã bị bỏ")
 
+    level = prop(f"{vendor}/build.prop", "debug.stagefright.ccodec") or "4"
+    if level != "4":
+        errors.append(f"debug.stagefright.ccodec={level}: HEVC và VP9 phần cứng sẽ bị ẩn")
+
     # init chọn mediaserver32/64 theo thuộc tính này; trỏ vào file không có thì media.player chết
     use64 = prop(f"{vendor}/build.prop", "ro.mediaserver.64b.enable") or "false"
     rc = f"{system}/etc/init/hw/mediaserver.64bit_{use64}.rc"
