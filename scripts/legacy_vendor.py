@@ -7,6 +7,7 @@ Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để kh�
 """
 import filecmp
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -20,7 +21,7 @@ import zlib
 
 import patch_camera
 
-T, B, LAUNCHERS, POLICY, NFC_APK = sys.argv[1:6]
+T, B, LAUNCHERS, POLICY, NFC_APK, AI = sys.argv[1:7]
 V = f"{B}/vendor"
 LABEL = "u:object_r:%s:s0"
 
@@ -721,6 +722,111 @@ def boot():
     log("bỏ chờ opconfig 5 giây và 2 công cụ gỡ lỗi hỏng nhãn")
 
 
+def patch_aiservice(apk):
+    """AIService chỉ đọc lại plugin trong ROM khi ro.build.version.incremental đổi, mà hai bản
+    port cùng nguồn có giá trị này giống nhau: flash đè thì vẫn dùng plugin cũ. Cho nó đọc
+    ro.build.display.id, thuộc tính có mã bản dựng (xem framework()). Dex nằm nguyên không nén
+    nên sửa tại chỗ, khối chữ ký và căn lề giữ nguyên."""
+    with open(apk, "rb") as f:
+        a = bytearray(f.read())
+    with zipfile.ZipFile(apk) as z:
+        info = z.getinfo("classes.dex")
+        d = bytearray(z.read(info))
+    if info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 8:
+        die("classes.dex của AIService không còn nằm nguyên trong APK")
+    count, table = struct.unpack_from("<II", d, 0x38)
+
+    def index(text):
+        lo, hi = 0, count
+        while lo < hi:
+            mid = (lo + hi) // 2
+            at = struct.unpack_from("<I", d, table + 4 * mid)[0]
+            while d[at] & 0x80:
+                at += 1
+            found = bytes(d[at + 1:d.index(0, at + 1)])
+            if found == text:
+                return mid
+            lo, hi = (mid + 1, hi) if found < text else (lo, mid)
+        die(f"AIService không có chuỗi {text.decode()}")
+
+    old, new = (struct.pack("<H", index(x)) for x in
+                (b"ro.build.version.incremental", b"ro.build.display.id"))
+    hits = [m.start() for m in re.finditer(rb"\x1a[\x00-\xff]" + re.escape(old), d) if m.start() % 2 == 0]
+    if len(hits) != 1:   # const-string vN
+        die(f"AIService đọc phiên bản ROM ở {len(hits)} chỗ, cần đúng 1")
+    d[hits[0] + 2:hits[0] + 4] = new
+    d[12:32] = hashlib.sha1(d[32:]).digest()
+    d[8:12] = zlib.adler32(d[12:]).to_bytes(4, "little")
+    name, extra = struct.unpack_from("<HH", a, info.header_offset + 26)
+    at = info.header_offset + 30 + name + extra
+    a[at:at + len(d)] = d
+    crc = struct.pack("<I", zlib.crc32(d))
+    a[info.header_offset + 14:info.header_offset + 18] = crc
+    entry = a.index(b"classes.dex", struct.unpack_from("<I", a, a.rfind(b"PK\5\6") + 16)[0]) - 46
+    if a[entry:entry + 4] != b"PK\1\2":
+        die("không thấy classes.dex trong mục lục APK của AIService")
+    a[entry + 16:entry + 20] = crc
+    with open(apk + ".tmp", "wb") as f:
+        f.write(a)
+    shutil.copymode(apk, apk + ".tmp")
+    os.replace(apk + ".tmp", apk)
+    with zipfile.ZipFile(apk) as z:
+        if z.read("classes.dex") != d:
+            die("AIService sau khi vá không đọc lại được")
+
+
+def drop(tree, rel):
+    """Xoá file hoặc thư mục cùng dòng khai quyền và nhãn."""
+    p = f"{tree}/{rel}"
+    if os.path.isdir(p):
+        shutil.rmtree(p)
+    else:
+        os.remove(p)
+    part = rel.split("/", 1)[0]
+    for kind, text in (("fs_config", rel), ("file_contexts", "/" + rel.replace(".", "\\."))):
+        p = f"{tree}/config/{part}_{kind}"
+        write(p, "".join(x for x in read(p).splitlines(True)
+                         if not x.startswith((text + " ", text + "/"))))
+
+
+def ai():
+    """Hiệu ứng chiều sâu và nhận chữ: mô hình của Xiaomi 15 chỉ chạy trên NPU của SM8750."""
+    d = "mi_ext/product/ai/taiyi"
+    npu = []
+    for name in sorted(os.listdir(f"{T}/{d}/config")):
+        c = json.loads(read(f"{T}/{d}/config/{name}"))
+        if "qnn" in f"{name} {c.get('parent')}":
+            npu.append(c["api"])
+            drop(T, f"{d}/config/{name}")
+            for kind, x in [("plugin", c["plugin"])] + [("model", m) for m in c.get("models", [])]:
+                if os.path.isdir(f"{T}/{d}/{kind}/{x['id']}"):
+                    drop(T, f"{d}/{kind}/{x['id']}")
+    if not {"segment", "ocr"} <= set(npu):
+        die(f"ROM nguồn đổi cách khai mô hình AI, xem lại ai(): {npu}")
+    plugin = "com.xiaomi.taiyi.plugin"
+    for name, cfg in (
+        ("segment_gpu", {"parent": "framework_compat", "api": "segment", "version": 8,
+                         "models": [{"id": "segment_model_gpu", "version": 1, "required": True}],
+                         "plugin": {"id": "segment_v3_gpu", "version": 3,
+                                    "entry": f"{plugin}.segment.SegmentPlugin"}}),
+        ("ocr", {"api": "ocr", "version": 5,
+                 "plugin": {"id": "ocr", "version": 1, "entry": f"{plugin}.ocr.OcrPlugin"}})):
+        cfg = {"name": name, **cfg, "isLLM": False, "disabled": False, "type": 0}
+        with open(f"{AI}/{name}.json", "w") as f:
+            json.dump(cfg, f, indent=2)
+        copy_new(f"{AI}/{name}.json", T, f"{d}/config/{name}.json", "system_file")
+    for rel in ("plugin/segment_v3_gpu/3/plugin-segment-segment_v3_gpu-3.taiyi",
+                "model/segment_model_gpu/1/segment_model_gpu-1.taiyi.model",
+                "plugin/ocr/1/plugin-ocr-ocr-1.taiyi"):
+        for up in (2, 1):
+            add_meta(T, f"{d}/" + rel.rsplit("/", up)[0], "system_file", "0755")
+        copy_new(f"{AI}/{os.path.basename(rel)}", T, f"{d}/{rel}", "system_file")
+    app = "product/priv-app/AIService"
+    patch_aiservice(f"{T}/{app}/AIService.apk")
+    drop(T, f"{app}/oat")   # mã dịch sẵn của dex cũ
+    log(f"AI: bỏ mô hình NPU SM8750 ({', '.join(npu)}), tách nền chạy GPU, nhận chữ chạy CPU")
+
+
 def framework():
     # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
     # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
@@ -756,6 +862,8 @@ def framework():
     build = os.environ.get("GITHUB_RUN_ID") or str(int(time.time()))
     sub(f"{T}/system_ext/etc/build.prop",
         r"^(ro\.system_ext\.build\.fingerprint=[^:\n]+:[^:\n]+):(user/)", rf"\1.{build}:\2")
+    for part in ("system/system/build.prop", "product/etc/build.prop"):   # cho AIService, xem ai()
+        sub(f"{T}/{part}", r"^(ro\.build\.display\.id=.+)$", rf"\1.{build}")
     log(f"mã bản dựng: {build}")
 
 
@@ -781,4 +889,5 @@ nfc()
 face()
 props()
 boot()
+ai()
 framework()

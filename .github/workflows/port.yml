@@ -76,12 +76,12 @@ jobs:
           key: base-${{ steps.basekey.outputs.k }}-${{ hashFiles('devices/cas/device.conf') }}
           restore-keys: base-${{ steps.basekey.outputs.k }}-
 
-      # 10 MB lấy từ OTA của Xiaomi 14; giữ lại phòng khi Xiaomi gỡ bản đó
-      - name: Cache app NFC
+      # app NFC và plugin AI lấy từ OTA của máy khác; giữ lại phòng khi Xiaomi gỡ các bản đó
+      - name: Cache app NFC và plugin AI
         uses: actions/cache@v5
         with:
           path: ${{ env.WORKDIR }}/nfc
-          key: nfc-${{ hashFiles('scripts/fetch_nfc.py') }}
+          key: nfc-${{ hashFiles('scripts/fetch_nfc.py', 'scripts/fetch_ai.py') }}
 
       - name: Tải kernel Streak
         if: inputs.kernel_run_id != 'none'

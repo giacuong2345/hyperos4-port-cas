@@ -69,6 +69,9 @@ fetch "$PORT_ROM" "$WORK/dl/port.zip"
 # app NFC cho chip NXP, lấy một đoạn nhỏ từ OTA của Xiaomi 14
 NFC_APK="${NFC_CACHE:-$WORK/dl}/NQNfcNci.apk"
 python3 "$ROOT/scripts/fetch_nfc.py" "$NFC_APK"
+# plugin AI chạy GPU/CPU cho hiệu ứng chiều sâu và nhận chữ
+AI_DIR="${NFC_CACHE:-$WORK/dl}/ai"
+python3 "$ROOT/scripts/fetch_ai.py" "$AI_DIR"
 
 # ------------------------------------------------- 2. lấy ảnh phân vùng (.img)
 # get_images <zip> <thư mục ra> <các phân vùng...>
@@ -301,7 +304,7 @@ fi
 
 # 4e. Sửa vendor/odm và system để hai bên chạy được với nhau
 python3 "$ROOT/scripts/legacy_vendor.py" "$T" "$B" \
-  "$ROOT/devices/$DEVICE/launchers/prebuilt" "$ROOT/devices/$DEVICE/seccomp" "$NFC_APK"
+  "$ROOT/devices/$DEVICE/launchers/prebuilt" "$ROOT/devices/$DEVICE/seccomp" "$NFC_APK" "$AI_DIR"
 
 # 4e'. Bỏ app thừa để giảm dung lượng
 while read -r rel; do

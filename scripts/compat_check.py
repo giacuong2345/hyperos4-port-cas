@@ -6,6 +6,8 @@ Lỗi (thoát 1): thiếu VNDK, thiếu ánh xạ SELinux, thiếu runtime 32-bi
 Ghép và biên dịch luật SELinux đúng như init làm lúc khởi động (cần secilc).
 Cảnh báo: VINTF level cũ, kernel không qua được mức phiên bản của netbpfload.
 """
+import glob
+import json
 import os
 import re
 import subprocess
@@ -211,6 +213,22 @@ def main():
 
     if re.search(r"^\s+wait .*/opconfig", read(f"{tree}/product/etc/init/init.miui.opconfig.rc"), re.M):
         errors.append("init chờ phân vùng opconfig không có: mở máy chậm thêm 5 giây")
+
+    # mô hình AI phải chạy được trên cas và đủ file, nếu không hiệu ứng chiều sâu sẽ hỏng
+    ai, apis = f"{tree}/mi_ext/product/ai/taiyi", {}
+    configs = {n: json.loads(read(f"{ai}/config/{n}")) for n in os.listdir(f"{ai}/config")}
+    for name, c in configs.items():
+        apis.setdefault(c["api"], []).append(name)
+        for kind, x in [("plugin", c["plugin"])] + [("model", m) for m in c.get("models", [])]:
+            if not glob.glob(f"{ai}/{kind}/{x['id']}/{x['version']}/*.taiyi*"):
+                errors.append(f"AI: {name} thiếu {kind} {x['id']}")
+        if c.get("parent") and c["parent"] not in {x["name"] for x in configs.values()}:
+            errors.append(f"AI: {name} thiếu cấu hình cha {c['parent']}")
+        if re.search(r"qnn|mtk|xring|_8\d50", read(f"{ai}/config/{name}")):
+            errors.append(f"AI: {name} dành cho NPU của máy khác")
+    for api in ("segment", "ocr"):
+        if len(apis.get(api, [])) != 1:
+            errors.append(f"AI: cần đúng một cấu hình {api}, thấy {apis.get(api)}")
 
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
