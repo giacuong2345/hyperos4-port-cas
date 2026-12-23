@@ -1,0 +1,71 @@
+# Thuộc tính của Xiaomi 15 (SM8750) không đúng với cas (SM8250).
+#   <file>: khoá=giá trị  -> đặt lại
+#   <file>: -khoá         -> bỏ dòng, dùng giá trị của vendor hoặc mặc định của Android
+# Dòng nào không còn trong ROM nguồn thì dừng build để xem lại.
+
+# Kernel Streak dùng NETLINK_MILLET 29. Sai số này thì system_server không nối được với
+# kernel ("jni create socket failed") và cơ chế đóng băng app nền không chạy.
+product: ro.millet.netlink=29
+
+# Ghim SurfaceFlinger và RenderEngine vào cpu0-5. Trên cas đó gồm cả bốn nhân nhỏ, nên
+# hoạt ảnh có lúc chậm hẳn. Bỏ đi thì thư viện tự chọn 4-7 cho máy có bốn nhân nhỏ.
+product: -ro.miui.affinity.sfui
+product: -ro.miui.affinity.sfre
+product: -persist.sf.force_setaffinity.bigcore
+product: -persist.sys.turbosched.preboost
+product: persist.sys.dexpreload.big_prime_cores=7
+product: persist.sys.dexpreload.other_cores=0-6
+product: -dalvik.vm.default-dex2oat-cpu-set
+product: -dalvik.vm.boot-dex2oat-cpu-set
+product: -dalvik.vm.background-dex2oat-cpu-set
+
+# Từ 7 trở lên là SM8650 và mới hơn: SurfaceFlinger và libstagefright rẽ sang đường xử lý
+# video mà màn hình và bộ giải mã của cas không có.
+product: -debug.media.video.chipset
+product: -persist.sys.adaptive_hdr_supported
+product: -persist.sys.support_ultra_hdr
+
+# Vendor của cas khai mmap_policy=1 và mức hiệu năng 30; product đè lên bằng số của máy khác.
+product: -aaudio.mmap_policy
+product: -ro.odm.build.media_performance_class
+product: -ro.vendor.media_performance_class
+
+# Bluetooth của cas không có LE Audio
+product: bluetooth.profile.bap.unicast.client.enabled=false
+product: bluetooth.profile.bap.broadcast.source.enabled=false
+product: bluetooth.profile.bap.broadcast.assist.enabled=false
+product: bluetooth.profile.csip.set_coordinator.enabled=false
+product: bluetooth.profile.mcp.server.enabled=false
+product: bluetooth.profile.ccp.server.enabled=false
+product: bluetooth.profile.vcp.controller.enabled=false
+product: bluetooth.profile.hap.client.enabled=false
+product: persist.vendor.qcom.bluetooth.aptx_adaptive_le.enabled=false
+product: -persist.bt.miui_auracast.enable
+
+# Ngưỡng xả bộ nhớ của cas
+product: persist.em.low_flush_level=8
+product: persist.em.medium_flush_level=6
+product: persist.em.high_flush_level=4
+
+# Tính năng bộ nhớ cần kernel 6.x
+product: -persist.sys.miui.damon.enable
+product: -persist.sys.miui.unfairMemory.enable
+product: -persist.sys.mimd.reclaim.enable
+product: -persist.sys.mtmr.readahead.enable
+product: -persist.sys.mtmr.cs.enable
+product: -persist.sys.mtmr.dr.enable
+product: -persist.sys.mtmr.kcompressd.enable
+product: -persist.sys.mtmr.kshrinkslabd.enable
+product: -persist.sys.mtmr.vippagecache.enable
+product: -persist.sys.mtmr.dfx.enable
+product: -persist.sys.llm.enable
+product: -persist.sys.llm.dfx.enable
+product: -persist.sys.power_soc_computing_optimization
+
+# Phần cứng cas không có: eSIM, bộ chỉnh ăng-ten Wi-Fi, thu âm OZO, NFC của ST
+mi_ext: -ro.vendor.miui.support_esim
+mi_ext: -ro.config.WlanAntTunerPolicy
+mi_ext: -ro.audio.audiozoom
+mi_ext: -ro.audio.ozo.channelmask.in
+mi_ext: -ro.ozo.uuid.parm
+mi_ext: -ro.nfc.st.oldFW

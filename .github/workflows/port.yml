@@ -76,6 +76,13 @@ jobs:
           key: base-${{ steps.basekey.outputs.k }}-${{ hashFiles('devices/cas/device.conf') }}
           restore-keys: base-${{ steps.basekey.outputs.k }}-
 
+      # 10 MB lấy từ OTA của Xiaomi 14; giữ lại phòng khi Xiaomi gỡ bản đó
+      - name: Cache app NFC
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.WORKDIR }}/nfc
+          key: nfc-${{ hashFiles('scripts/fetch_nfc.py') }}
+
       - name: Tải kernel Streak
         if: inputs.kernel_run_id != 'none'
         env:
@@ -98,7 +105,7 @@ jobs:
           PORT_ROM: ${{ inputs.port_rom_url }}
           SUPER_SIZE_OVERRIDE: ${{ inputs.super_size }}
         run: |
-          export CACHE_DIR="$WORKDIR/cache" WORK="$WORKDIR/work" OUT="$GITHUB_WORKSPACE/out"
+          export CACHE_DIR="$WORKDIR/cache" WORK="$WORKDIR/work" NFC_CACHE="$WORKDIR/nfc" OUT="$GITHUB_WORKSPACE/out"
           ( while sleep 120; do df -h --output=avail,target / /mnt | tail -2 | tr '\n' ' '; echo; done ) &
           bash scripts/port.sh
 

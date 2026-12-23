@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ghép system Android 17 (chỉ 64-bit) với vendor gốc Xiaomi đời cũ của cas.
 
-legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy>
+legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy> <NQNfcNci.apk>
 Cây có dạng <cây>/<phân vùng>/... và <cây>/config/<phân vùng>_{fs_config,file_contexts}.
 Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để không ra ROM sửa dở.
 """
@@ -20,7 +20,7 @@ import zlib
 
 import patch_camera
 
-T, B, LAUNCHERS, POLICY = sys.argv[1:5]
+T, B, LAUNCHERS, POLICY, NFC_APK = sys.argv[1:6]
 V = f"{B}/vendor"
 LABEL = "u:object_r:%s:s0"
 
@@ -97,6 +97,26 @@ def copy_new(src, tree, rel, label, mode="0644"):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(src, dst)
     add_meta(tree, rel, label, mode)
+
+
+def signer(apk):
+    """Chứng thư ký APK, nằm nguyên trong khối PKCS7 của chữ ký v1."""
+    with zipfile.ZipFile(apk) as z:
+        n = [x for x in z.namelist() if re.fullmatch(r"META-INF/[^/]+\.(RSA|EC|DSA)", x)]
+        blob = z.read(n[0]) if n else die(f"{apk} không có chữ ký v1")
+    i = blob.index(b"\x30\x82", 40)
+    return blob[i:i + 4 + int.from_bytes(blob[i + 2:i + 4], "big")]
+
+
+def same_key(new, old):
+    # khác khoá thì app không được dùng chung UID hệ thống
+    if signer(new) != signer(old):
+        die(f"{new} và {old} khác khoá ký")
+
+
+def dex_has(apk, text):
+    with zipfile.ZipFile(apk) as z:
+        return any(text in z.read(n) for n in z.namelist() if n.endswith(".dex"))
 
 
 def sepolicy():
@@ -629,23 +649,10 @@ def atfwd():
 def ims():
     """ims.apk của HyperOS 4 chỉ còn AIDL, modem của cas chỉ có HIDL: mất VoLTE."""
     d = "system_ext/priv-app/ims"
-    if b"vendor.qti.hardware.radio.ims@1." not in b"".join(
-            zipfile.ZipFile(f"{B}/{d}/ims.apk").read(n)
-            for n in zipfile.ZipFile(f"{B}/{d}/ims.apk").namelist() if n.endswith(".dex")):
+    if not dex_has(f"{B}/{d}/ims.apk", b"vendor.qti.hardware.radio.ims@1."):
         die("ims.apk của ROM gốc không có HIDL")
 
-    def cert(root, rel):
-        with zipfile.ZipFile(f"{root}/{rel}") as z:
-            n = [x for x in z.namelist() if re.fullmatch(r"META-INF/[^/]+\.(RSA|EC|DSA)", x)]
-            return z.read(n[0]) if n else die(f"{rel} không có chữ ký v1")
-
-    # chứng thư nằm nguyên trong khối PKCS7; khác khoá thì app mất quyền hệ thống
-    def x509(blob):
-        i = blob.index(b"\x30\x82", 40)
-        return blob[i:i + 4 + int.from_bytes(blob[i + 2:i + 4], "big")]
-
-    if x509(cert(B, f"{d}/ims.apk")) != x509(cert(T, f"{d}/ims.apk")):
-        die("ims.apk của hai ROM khác khoá ký")
+    same_key(f"{B}/{d}/ims.apk", f"{T}/{d}/ims.apk")
     shutil.rmtree(f"{T}/{d}")
     for part in ("fs_config", "file_contexts"):  # copy_new khai lại bên dưới
         p = f"{T}/config/system_ext_{part}"
@@ -655,6 +662,50 @@ def ims():
     for lib in ("libimscamera_jni.so", "libimsmedia_jni.so"):
         copy_new(f"{B}/system_ext/lib64/{lib}", T, f"{d}/lib/arm64/{lib}", "system_file")
     log("VoLTE: dùng ims.apk của ROM gốc")
+
+
+def nfc():
+    """App NFC của Xiaomi 15 chỉ nhận chip ST (/dev/st21nfc); cas dùng chip NXP."""
+    old, new = "product/pangu/system/app/Nfc_st", "product/pangu/system/app/NQNfcNci"
+    if not dex_has(NFC_APK, b"/dev/nq-nci") or not os.path.isfile(
+            f"{V}/bin/hw/vendor.nxp.hardware.nfc@2.0-service"):
+        die("app NFC và chip NFC của vendor không khớp")
+    same_key(NFC_APK, f"{T}/{old}/Nfc_st.apk")
+    shutil.rmtree(f"{T}/{old}")
+    for part in ("fs_config", "file_contexts"):
+        p = f"{T}/config/product_{part}"
+        write(p, "".join(x for x in read(p).splitlines(True) if not re.match(rf"/?{old}[/ ]", x)))
+    add_meta(T, new, "system_file", "0755")
+    copy_new(NFC_APK, T, f"{new}/NQNfcNci.apk", "system_file")
+    log("NFC: dùng app cho chip NXP")
+
+
+def face():
+    """Xiaomi 15 mở khoá khuôn mặt bằng cách khác nên ROM nguồn không kèm app này."""
+    d = "product/app/Biometric"
+    if os.path.exists(f"{T}/{d}"):
+        die("ROM nguồn đã có app khuôn mặt, xem lại face()")
+    same_key(f"{B}/{d}/Biometric.apk", f"{T}/system_ext/priv-app/Settings/Settings.apk")
+    if "miui_face_service" not in read(f"{T}/system_ext/etc/selinux/system_ext_sepolicy.cil"):
+        die("ROM nguồn không còn luật SELinux cho dịch vụ khuôn mặt")
+    add_meta(T, d, "system_file", "0755")
+    copy_new(f"{B}/{d}/Biometric.apk", T, f"{d}/Biometric.apk", "system_file")
+    log("mở khoá khuôn mặt: dùng app của ROM gốc")
+
+
+def props():
+    """Bỏ thông số riêng của Xiaomi 15, xem devices/cas/props.txt."""
+    n = 0
+    for line in read(f"{POLICY}/../props.txt").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        part, item = line.split(": ", 1)
+        key, eq, _ = item.lstrip("-").partition("=")
+        if bool(eq) == item.startswith("-"):
+            die(f"props.txt sai dòng: {line}")
+        sub(f"{T}/{part}/etc/build.prop", rf"^{re.escape(key)}=.*\n", f"{item}\n" if eq else "")
+        n += 1
+    log(f"chỉnh {n} thuộc tính riêng của máy nguồn")
 
 
 def framework():
@@ -713,4 +764,7 @@ codecs()
 wakelock()
 atfwd()
 ims()
+nfc()
+face()
+props()
 framework()

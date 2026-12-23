@@ -33,6 +33,13 @@ def read(path):
         return ""
 
 
+def dex_has(apk, text):
+    if not os.path.isfile(apk):
+        return False
+    with zipfile.ZipFile(apk) as z:
+        return any(text in z.read(n) for n in z.namelist() if n.endswith(".dex"))
+
+
 def bundled_32bit(vendor, path):
     """Dịch vụ 32-bit mang theo bộ nạp riêng trong vendor/lib. Trả về thứ còn thiếu, None nếu không."""
     with open(path, "rb") as f:
@@ -178,10 +185,27 @@ def main():
     # modem của cas chỉ có HIDL; ims.apk chỉ biết AIDL thì không có VoLTE
     apk = f"{tree}/system_ext/priv-app/ims/ims.apk"
     if "vendor.qti.hardware.radio.ims" in read(f"{vendor}/etc/vintf/manifest.xml"):
-        with zipfile.ZipFile(apk) as z:
-            if not any(b"vendor.qti.hardware.radio.ims@1." in z.read(n)
-                       for n in z.namelist() if n.endswith(".dex")):
-                errors.append("ims.apk không nói chuyện được với modem HIDL của vendor: mất VoLTE")
+        if not dex_has(apk, b"vendor.qti.hardware.radio.ims@1."):
+            errors.append("ims.apk không nói chuyện được với modem HIDL của vendor: mất VoLTE")
+
+    # mỗi app NFC chỉ nhận chip của đúng một hãng
+    if os.path.isfile(f"{vendor}/bin/hw/vendor.nxp.hardware.nfc@2.0-service"):
+        apps = f"{tree}/product/pangu/system/app"
+        found = [n for n in os.listdir(apps) if dex_has(f"{apps}/{n}/{n}.apk", b"com.android.nfc")]
+        if [n for n in found if dex_has(f"{apps}/{n}/{n}.apk", b"/dev/nq-nci")] != found or not found:
+            errors.append(f"app NFC không dùng cho chip NXP: {found}")
+
+    if not dex_has(f"{tree}/product/app/Biometric/Biometric.apk", b"miui.face.FaceService"):
+        errors.append("thiếu app mở khoá khuôn mặt")
+
+    # thông số ghim theo chip của máy nguồn, xem devices/cas/props.txt
+    props = f"{tree}/product/etc/build.prop"
+    if prop(props, "ro.millet.netlink") != "29":
+        errors.append("ro.millet.netlink khác 29: không đóng băng được app nền")
+    for key in ("ro.miui.affinity.sfui", "ro.miui.affinity.sfre", "debug.media.video.chipset",
+                "aaudio.mmap_policy", "ro.odm.build.media_performance_class"):
+        if prop(props, key):
+            errors.append(f"{key} vẫn là giá trị của máy nguồn")
 
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
