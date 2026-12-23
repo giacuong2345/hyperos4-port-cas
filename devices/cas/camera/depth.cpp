@@ -7,20 +7,18 @@
 
 #include <MNN/Interpreter.hpp>
 #include <android/log.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
-#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
 
 #include "depth_golden.h"
+#include "gpu_trial.h"
 #include "skin_net.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "CasBokeh", __VA_ARGS__)
@@ -32,10 +30,7 @@ extern "C" const uint8_t depth_model[];
 namespace {
 using namespace MNN;
 constexpr int SIDE = 512, PIX = SIDE * SIDE;
-#ifndef STATE_DIR
-#define STATE_DIR "/data/data/com.android.camera/cache"
-#endif
-const char *const MARK = STATE_DIR "/cas_depth_gpu", *const CACHE = STATE_DIR "/cas_depth_cl.bin";
+const char *const CACHE = STATE_DIR "/cas_depth_cl.bin";
 
 double now() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -128,17 +123,8 @@ Net *net;
 void prepare() {
     auto *n = new Net;
     bool ok = false;
-    // Driver GPU sập giữa chừng thì cả app sập theo. Dấu này còn lại nghĩa là lần trước đã
-    // sập ở đây: từ đó dùng CPU. Xoá bộ nhớ đệm của app Camera là thử lại GPU.
-    if (access(MARK, F_OK)) {
-        if (FILE *f = fopen(MARK, "w")) {
-            fclose(f);
-            ok = load(*n, true);
-            unlink(MARK);
-        }
-    } else {
-        LOG("lần trước GPU làm sập app, dùng CPU");
-    }
+    if (GpuTrial t(STATE_DIR "/cas_depth_gpu"); t) ok = load(*n, true);
+    else LOG("mạng độ sâu: GPU từng làm sập app hoặc không ghi được dấu, dùng CPU");
     if (!ok) {
         delete n;
         n = new Net;

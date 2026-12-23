@@ -1,6 +1,8 @@
 // EnhanceCpu viết lại bằng OpenCL. libOpenCL nạp lúc chạy; máy từ chối thì dùng CPU.
 // Trước lần dùng đầu tự thử trên một ảnh nhỏ và so với CPU, lệch là bỏ GPU cho tới khi mở lại camera.
+// GPU làm sập app thì bỏ hẳn, xem gpu_trial.h.
 #include "enhance_gpu.h"
+#include "gpu_trial.h"
 
 #define CL_TARGET_OPENCL_VERSION 120
 #include <CL/cl.h>
@@ -216,7 +218,9 @@ Gpu gpu;
 
 bool ready() {   // đang giữ lock
     if (!state) {
-        state = open(gpu) && same(gpu) ? 1 : -1;
+        GpuTrial t(STATE_DIR "/cas_enhance_gpu");
+        if (!t) LOG("làm nét, màu: GPU từng làm sập app hoặc không ghi được dấu");
+        state = t && open(gpu) && same(gpu) ? 1 : -1;
         LOG("làm nét, màu chạy bằng %s", state > 0 ? "GPU" : "CPU");
     }
     return state > 0;
@@ -226,7 +230,10 @@ bool ready() {   // đang giữ lock
 bool EnhanceGpu(const EnhanceJob &j) {
     std::lock_guard<std::mutex> l(lock);
     if (!ready()) return false;
-    if (run(gpu, j)) return true;
+    // Ảnh thật đầu tiên lớn hơn ảnh thử nhiều nên canh thêm lần nữa, bằng tệp dấu riêng.
+    static bool proven;
+    if (proven ? run(gpu, j) : [&] { GpuTrial t(STATE_DIR "/cas_enhance_gpu_photo"); return t && run(gpu, j); }())
+        return proven = true;
     state = -1;
     LOG("GPU báo lỗi, chuyển sang CPU");
     return false;

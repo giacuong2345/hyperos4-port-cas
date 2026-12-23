@@ -9,6 +9,7 @@ Trong OTA 7 GB, app này nằm gọn ở một đoạn liền 10 MB của payloa
 file ra là file gốc còn nguyên chữ ký của Xiaomi.
 """
 import hashlib
+import http.client
 import lzma
 import os
 import re
@@ -42,7 +43,7 @@ def download():
             if len(data) == want:
                 return data
             err = f"nhận {len(data)}/{want} byte"
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:   # đứt giữa chừng là HTTPException
             err = e
         print(f"  tải lại app NFC: {err}", file=sys.stderr)
         time.sleep(wait)

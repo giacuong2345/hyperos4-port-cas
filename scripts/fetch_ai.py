@@ -9,6 +9,7 @@ máy tầm trung, trong đó có máy dùng GPU Adreno (amethyst, giống từng
 liền mạch và không nén trong mi_ext nên chỉ cần tải 24 MB. SHA-256 bảo đảm file nguyên gốc.
 """
 import hashlib
+import http.client
 import lzma
 import os
 import sys
@@ -51,7 +52,7 @@ def get(url, start, size):
             if len(data) == size:
                 return data if size == CHUNK else lzma.decompress(data)
             err = f"nhận {len(data)}/{size} byte"
-        except (OSError, lzma.LZMAError) as e:
+        except (OSError, http.client.HTTPException, lzma.LZMAError) as e:   # đứt giữa chừng là HTTPException
             err = e
         print(f"  tải lại plugin AI: {err}", file=sys.stderr)
         time.sleep(wait)

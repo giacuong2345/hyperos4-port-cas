@@ -335,6 +335,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     // chính ảnh; không đưa mọi tông da về cùng một màu.
     double yw = 0, ys0 = 0, bs0 = 0, rs0 = 0;
     for (size_t k = 0; k < N; k++) { yw += M[k]; ys0 += M[k] * yLow[k]; bs0 += M[k] * bLow[k]; rs0 += M[k] * rLow[k]; }
+    if (yw < 1) return 0;   // môi, mép lọc hết da: không còn gì để đo
     const float mean = (float)(ys0 / yw);
     // Ngược sáng: người tối hơn cảnh thì kéo da lên khoảng 155 như các máy chụp người tốt. Ảnh
     // vốn tối đều (đêm, chủ ý) thì không đụng.

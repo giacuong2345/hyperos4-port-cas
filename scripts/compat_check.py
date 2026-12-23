@@ -2,9 +2,10 @@
 """Dừng build khi system của máy nguồn chắc chắn không chạy được trên vendor của cas.
 
 compat_check.py <cây system/system_ext/product> <thư mục vendor> <1 nếu kernel giả phiên bản cho netbpfload>
-Lỗi (thoát 1): thiếu VNDK, thiếu ánh xạ SELinux, thiếu runtime 32-bit.
+Lỗi (thoát 1): thiếu VNDK, thiếu ánh xạ SELinux, thiếu runtime 32-bit, kernel không qua được
+mức phiên bản của netbpfload (mất hết mạng).
 Ghép và biên dịch luật SELinux đúng như init làm lúc khởi động (cần secilc).
-Cảnh báo: VINTF level cũ, kernel không qua được mức phiên bản của netbpfload.
+Cảnh báo: VINTF level cũ.
 """
 import glob
 import json
@@ -254,7 +255,8 @@ def main():
         errors.append("cần đúng một app xoá phông com.miui.extraphoto")
 
     if bpf_ok != "1":
-        warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
+        errors.append("kernel không báo phiên bản mới cho netbpfload: mất hết mạng. "
+                      "Dùng kernel Streak có 'fake uname' (kernel_run_id)")
 
     if not errors:
         err = compile_policy(tree, vendor, ver)

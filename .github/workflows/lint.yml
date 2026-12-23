@@ -7,5 +7,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - run: shellcheck -S warning scripts/*.sh tools/setup_tools.sh
-      - run: python3 -m py_compile scripts/*.py
+      - run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+      - run: shellcheck -s sh -S warning recovery/*/update-binary.template
+      - run: git ls-files -z '*.py' | xargs -0 python3 -m py_compile

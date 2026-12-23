@@ -916,7 +916,7 @@ def framework():
 
     # Android nhớ khai báo của app theo fingerprint các phân vùng. Mọi file trong ROM cùng
     # ngày 2009, nên khi flash đè mà mã không đổi, app đã thay vẫn chạy bằng khai báo cũ.
-    build = os.environ.get("GITHUB_RUN_ID") or str(int(time.time()))
+    build = os.environ.get("BUILD_ID") or str(int(time.time()))   # port.sh đặt, trùng với tên zip
     sub(f"{T}/system_ext/etc/build.prop",
         r"^(ro\.system_ext\.build\.fingerprint=[^:\n]+:[^:\n]+):(user/)", rf"\1.{build}:\2")
     for part in ("system/system/build.prop", "product/etc/build.prop"):   # cho AIService, xem ai()

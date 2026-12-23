@@ -6,7 +6,7 @@
 #   PORT_ROM  : OTA HyperOS 4 của máy nguồn (zip có payload.bin).
 #               Lấy system, system_ext, product, mi_ext từ đây.
 #
-# Đầu ra: out/HyperOS4_<phiên bản>_cas_<ngày>.zip, flash qua TWRP, cài đè được.
+# Đầu ra: out/HyperOS4_<phiên bản>_cas_<ngày>_<mã bản dựng>.zip, flash qua TWRP, cài đè được.
 # boot = boot của ROM gốc, thay kernel Streak nếu có KERNEL_ZIP.
 #
 # Nguyên tắc an toàn (cố ý, không có tuỳ chọn tắt):
@@ -25,6 +25,8 @@ TOOLS_DIR="${TOOLS_DIR:-$ROOT/.tools}"
 WORK="${WORK:-$ROOT/work}"
 OUT="${OUT:-$ROOT/out}"
 SUPER_SIZE="${SUPER_SIZE_OVERRIDE:-$SUPER_SIZE}"
+# có trong tên zip và trong ro.build.display.id, để biết máy đang chạy bản nào
+export BUILD_ID="${GITHUB_RUN_ID:-$(date +%s)}"
 export PATH="$TOOLS_DIR:$PATH"
 
 log()  { printf '\n\033[1;36m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*"; }
@@ -367,7 +369,7 @@ lpmake "${args[@]}" --sparse --output "$WORK/super.img"
 # Trình cài đặt: recovery/source (MIT, xem recovery/NOTICE.txt).
 log "7/7 Đóng gói zip TWRP"
 for p in $EROFS_PARTITIONS $BASE_PARTITIONS; do rm -f "$WORK/img/$p.img"; done
-NAME="HyperOS4_${VER:-unknown}_${DEVICE}_$(date +%Y%m%d)"
+NAME="HyperOS4_${VER:-unknown}_${DEVICE}_$(date +%Y%m%d)_$BUILD_ID"
 PKG="$WORK/pkg"; rm -rf "$PKG"; mkdir -p "$PKG/images" "$PKG/META-INF/com/google/android"
 mv "$WORK/super.img" "$PKG/images/super.img"
 for p in boot dtbo vbmeta vbmeta_system; do mv "$WORK/flash/$p.img" "$PKG/images/"; done

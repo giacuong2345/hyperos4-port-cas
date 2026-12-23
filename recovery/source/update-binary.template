@@ -70,13 +70,5 @@ fi
 if ! restore_recovery_mappings; then
     ui_print 'Reboot recovery before mounting system partitions.'
 fi
-if [ -d /data/system/package_cache ] && [ ! -L /data/system/package_cache ] &&
-   [ -r /data/system/packages.xml ] && [ -w /data/system/package_cache ] &&
-   grep -q '<packages' /data/system/packages.xml 2>/dev/null; then
-    rm -rf /data/system/package_cache/* 2>/dev/null || true
-    if [ -d /data/dalvik-cache ] && [ ! -L /data/dalvik-cache ]; then
-        rm -rf /data/dalvik-cache/* 2>/dev/null || true
-    fi
-fi
 ui_print 'SUCCESS: ROM installed.'
 exit 0
