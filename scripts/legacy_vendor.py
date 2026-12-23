@@ -710,6 +710,17 @@ def props():
     log(f"chỉnh {n} thuộc tính riêng của máy nguồn")
 
 
+def boot():
+    """Bỏ các bước khởi động chắc chắn hỏng trên cas."""
+    # phân vùng opconfig chỉ có ở máy nguồn: init đứng chờ đủ 5 giây mỗi lần mở máy
+    sub(f"{T}/product/etc/init/init.miui.opconfig.rc", r"^\s+(wait|mount ext4) .*/opconfig\b.*\n", "")
+    # công cụ gỡ lỗi của Qualcomm, nhãn SELinux không có trong bản user: init con abort
+    sub(f"{V}/etc/init/hw/init.qti.ufs.rc", r"^on init\n\s+exec u:r:vendor-qti-testscripts:s0 .*\n?", "")
+    sub(f"{V}/etc/init/minidump.rc", r"^on charger\n\s+start poweroffm64\n", "")
+    sub(f"{V}/etc/init/minidump.rc", r"^service poweroffm64 .*\n(?:[ \t]+.*\n?)+", "")
+    log("bỏ chờ opconfig 5 giây và 2 công cụ gỡ lỗi hỏng nhãn")
+
+
 def framework():
     # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
     # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
@@ -769,4 +780,5 @@ ims()
 nfc()
 face()
 props()
+boot()
 framework()

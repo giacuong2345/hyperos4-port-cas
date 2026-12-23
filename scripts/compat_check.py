@@ -209,6 +209,9 @@ def main():
         if prop(props, key):
             errors.append(f"{key} vẫn là giá trị của máy nguồn")
 
+    if re.search(r"^\s+wait .*/opconfig", read(f"{tree}/product/etc/init/init.miui.opconfig.rc"), re.M):
+        errors.append("init chờ phân vùng opconfig không có: mở máy chậm thêm 5 giây")
+
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
 
