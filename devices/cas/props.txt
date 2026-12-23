@@ -23,6 +23,10 @@ product: -dalvik.vm.background-dex2oat-cpu-set
 # video mà màn hình và bộ giải mã của cas không có.
 product: -debug.media.video.chipset
 product: -persist.sys.adaptive_hdr_supported
+# Hộp công cụ video hỏi dịch vụ videoservice của Xiaomi 15 rồi mới ghi công tắc; cas không có
+# dịch vụ đó nên gạt nút không có tác dụng. Tắt đi thì app ghi thẳng debug.media.video.*
+product: debug.config.media.video.server.support=false
+product: debug.config.media.video.meeting.support=false
 product: -persist.sys.support_ultra_hdr
 
 # Vendor của cas khai mmap_policy=1 và mức hiệu năng 30; product đè lên bằng số của máy khác.

@@ -179,9 +179,12 @@ bool describe(const C2Handle* h, uint32_t width, uint32_t height, Geometry* g) {
 }
 
 struct Modes {
-    bool aie = false, frc = false;
-    bool any() const { return aie || frc; }
-    bool operator==(const Modes& o) const { return aie == o.aie && frc == o.frc; }
+    bool aie = false, frc = false, sharp = false;
+    bool enhance() const { return aie || sharp; }
+    bool any() const { return enhance() || frc; }
+    bool operator==(const Modes& o) const {
+        return aie == o.aie && frc == o.frc && sharp == o.sharp;
+    }
 };
 
 bool propOn(const char* name) {
@@ -190,7 +193,11 @@ bool propOn(const char* name) {
     return !strcmp(v, "true") || !strcmp(v, "1");
 }
 
-Modes requested() { return {propOn("debug.media.video.vpp"), propOn("debug.media.video.frc")}; }
+// VPP của SM8250 không có bộ siêu phân giải (AIS). Nút đó dùng bộ làm nét chi tiết của AIE.
+Modes requested() {
+    return {propOn("debug.media.video.vpp"), propOn("debug.media.video.frc"),
+            propOn("debug.media.video.ais")};
+}
 
 // ---- Phiên VPP ----
 
@@ -312,7 +319,7 @@ private:
         c.mode = 2;
         c.type = CTRL_AIE;
         aieLevels(c.aie);
-        if (modes.aie) r |= api->setCtrl(mClient, &c, req);
+        if (modes.enhance()) r |= api->setCtrl(mClient, &c, req);
         r |= api->setVidProp(mClient, {PROP_CODEC, codec});
         const VppPort p = portOf(geo);
         const uint32_t out = api->setParameter(mClient, PORT_OUT, &p);
@@ -320,8 +327,8 @@ private:
         const uint32_t f = api->setVidProp(mClient, {PROP_FPS, fps});
         uint64_t latency;
         memcpy(&latency, req + 0x40, 8);
-        LOGI("mở %ux%u fmt=%u fps=%u aie=%d frc=%d: ctrl=%u cổng=%u/%u fps=%u trễ=%llu",
-             geo.width, geo.height, geo.format, fps, modes.aie, modes.frc, r, in, out, f,
+        LOGI("mở %ux%u fmt=%u fps=%u aie=%d nét=%d frc=%d: ctrl=%u cổng=%u/%u fps=%u trễ=%llu",
+             geo.width, geo.height, geo.format, fps, modes.aie, modes.sharp, modes.frc, r, in, out, f,
              (unsigned long long)latency);
         return r == 0 && in == 0 && out == 0;
     }
@@ -335,7 +342,10 @@ private:
             {~0u, 8, 62, 41, 20}};
         const auto* t = kTable;
         while (geo.width * geo.height > t->pixels) ++t;
-        const uint32_t level[9] = {2, 1, t->cade, 1, t->sat, t->sat, t->ace, t->bright, 0};
+        // Bảng của Xiaomi chỉ làm nét rất nhẹ (thang 0-100). Chỉ mỗi nút siêu phân giải
+        // thì làm nét mà không đụng tới màu và độ sáng.
+        const uint32_t cade = modes.sharp ? 30 : t->cade;
+        const uint32_t level[9] = {2, 1, cade, modes.aie, t->sat, t->sat, t->ace, t->bright, 0};
         memcpy(v, level, sizeof(level));
     }
 
@@ -663,13 +673,14 @@ private:
         if (g.format != FMT_NV12_UBWC || longSide > 1920 || shortSide > 1280 || shortSide <= 300 ||
             longSide <= 400 || mNoFrc)
             m.frc = false;
+        if (longSide > 1920 || shortSide > 1088) m.sharp = false;  // video 2K trở lên đã đủ nét
         if (mSession) {
             // Giữ quyết định về tốc độ của phiên đang mở, tránh mở đi mở lại.
             if (m.frc) m.frc = mSession->modes.frc || (mFpsCount >= 3 && mFps <= 30);
             if (usable && mSession->geo == g && mSession->modes == m) {
                 if (mSession->state == Session::FAILED) {
                     // Không bù được khung hình thì vẫn thử tăng cường hình ảnh.
-                    if (m.frc && m.aie) mNoFrc = true;
+                    if (m.frc && m.enhance()) mNoFrc = true;
                     return false;
                 }
                 return mSession->state == Session::READY;
