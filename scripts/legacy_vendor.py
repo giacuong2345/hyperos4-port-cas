@@ -805,9 +805,9 @@ def ai():
         die(f"ROM nguồn đổi cách khai mô hình AI, xem lại ai(): {npu}")
     plugin = "com.xiaomi.taiyi.plugin"
     for name, cfg in (
-        ("segment_gpu", {"parent": "framework_compat", "api": "segment", "version": 8,
+        ("segment_gpu", {"parent": "framework_compat", "api": "segment", "version": 9,
                          "models": [{"id": "segment_model_gpu", "version": 1, "required": True}],
-                         "plugin": {"id": "segment_v3_gpu", "version": 3,
+                         "plugin": {"id": "segment_v3_gpu", "version": 4,
                                     "entry": f"{plugin}.segment.SegmentPlugin"}}),
         ("ocr", {"api": "ocr", "version": 5,
                  "plugin": {"id": "ocr", "version": 1, "entry": f"{plugin}.ocr.OcrPlugin"}})):
@@ -815,7 +815,13 @@ def ai():
         with open(f"{AI}/{name}.json", "w") as f:
             json.dump(cfg, f, indent=2)
         copy_new(f"{AI}/{name}.json", T, f"{d}/config/{name}.json", "system_file")
-    for rel in ("plugin/segment_v3_gpu/3/plugin-segment-segment_v3_gpu-3.taiyi",
+    # cùng plugin của Xiaomi, thêm đường chạy trên NPU V66 của SM8250; lỗi thì về GPU
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "devices/cas/segment/make_model.py")
+    subprocess.run([sys.executable, "-B", src, f"{AI}/plugin-segment-segment_v3_gpu-3.taiyi",
+                    f"{AI}/segment_model_gpu-1.taiyi.model",
+                    f"{AI}/plugin-segment-segment_v3_gpu-4.taiyi"], check=True)
+    for rel in ("plugin/segment_v3_gpu/4/plugin-segment-segment_v3_gpu-4.taiyi",
                 "model/segment_model_gpu/1/segment_model_gpu-1.taiyi.model",
                 "plugin/ocr/1/plugin-ocr-ocr-1.taiyi"):
         for up in (2, 1):
@@ -824,7 +830,7 @@ def ai():
     app = "product/priv-app/AIService"
     patch_aiservice(f"{T}/{app}/AIService.apk")
     drop(T, f"{app}/oat")   # mã dịch sẵn của dex cũ
-    log(f"AI: bỏ mô hình NPU SM8750 ({', '.join(npu)}), tách nền chạy GPU, nhận chữ chạy CPU")
+    log(f"AI: bỏ mô hình NPU SM8750 ({', '.join(npu)}), tách nền chạy NPU V66 (dự phòng GPU), nhận chữ chạy CPU")
 
 
 def framework():

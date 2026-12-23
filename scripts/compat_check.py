@@ -229,6 +229,11 @@ def main():
     for api in ("segment", "ocr"):
         if len(apis.get(api, [])) != 1:
             errors.append(f"AI: cần đúng một cấu hình {api}, thấy {apis.get(api)}")
+    for path in glob.glob(f"{ai}/plugin/segment_v3_gpu/*/*.taiyi"):
+        with zipfile.ZipFile(path) as z:
+            lib = "lib/arm64-v8a/libmace_%s.so"
+            if lib % "gpu" not in z.namelist() or b"MV66\1\0\0\0" not in z.read(lib % "wrapper"):
+                errors.append("AI: plugin tách nền thiếu mô hình NPU hoặc thư viện GPU dự phòng")
 
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")
