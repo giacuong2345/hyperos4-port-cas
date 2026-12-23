@@ -1,0 +1,183 @@
+// Đứng trước thư viện xoá phông gốc của cas trong bộ camera (libmialgoengine.so).
+//
+// patch_engine.py đổi tên thư viện mà bộ camera gọi sang thư viện này và để trống hai hàm làm
+// đẹp, nên các hàm dưới đây được gọi trước. Hàm nào cũng gọi bản gốc; phần thêm vào lỗi thì
+// ảnh vẫn ra như bản gốc.
+#include <android/log.h>
+#include <dlfcn.h>
+#include <sys/system_properties.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
+#include "depth.h"
+#include "skin.h"
+#include "skin_net.h"
+
+#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "CasBokeh", __VA_ARGS__)
+#define EXPORT __attribute__((visibility("default")))
+
+struct s_AlgoBokehImg { int w, h, stride, pad; uint8_t *data; int format, pad2; };   // 1 NV12, 2 NV21
+struct AlgoBokehRect { int v[5]; };
+struct AlgoBokehPoint { int x, y; };
+struct AlgoBokehInterface { int v[8]; };
+
+int MialgoEnCodeData(uint8_t *, int, char *, int);   // libmiphone_bokeh_gpf.so
+int MialgoDeCodeData(uint8_t *, int, char *, int);
+int calKMP(char *, int, char *);
+
+namespace {
+double now() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// setprop persist.camera.cas.<tên> 0 là tắt riêng phần đó, không cần build lại.
+bool enabled(const char *name) {
+    char v[PROP_VALUE_MAX] = "";
+    return __system_property_get(name, v) <= 0 || v[0] != '0';
+}
+
+template <class F> F original(const char *name) {
+    static void *lib = dlopen("libmiphone_bokeh_proc.so", RTLD_NOW);
+    F f = lib ? (F)dlsym(lib, name) : nullptr;
+    if (!f) LOG("thiếu %s", name);
+    return f;
+}
+
+std::mutex lock;
+struct Shot {
+    void *owner = nullptr;
+    int rot = 0;
+    float x = .5f, y = .5f;
+    std::vector<uint8_t> rgb;
+} shot;
+
+// Ảnh chính thu về RGB 512x512: ảnh gốc bị giải phóng trước khi đo độ sâu.
+void keep(void *owner, const s_AlgoBokehImg *in, AlgoBokehPoint p, int rot) {
+    std::lock_guard<std::mutex> g(lock);
+    shot.owner = nullptr;
+    if (!in || !in->data || in->w < 512 || in->h < 512 || in->stride < in->w || (in->format != 1 && in->format != 2)) return;
+    const uint8_t *uv = in->data + (size_t)in->stride * in->h;
+    const int cr = in->format == 1, S = 512;
+    shot.rgb.resize(S * S * 3);
+    uint8_t *o = shot.rgb.data();
+    for (int j = 0; j < S; j++)
+        for (int i = 0; i < S; i++, o += 3) {
+            const int x0 = (int64_t)i * in->w / S, y0 = (int64_t)j * in->h / S;
+            const int n = std::max(1, std::min(in->w, in->h) / S / 2);
+            int l = 0, c = 0;
+            for (int b = 0; b < n; b++)
+                for (int a = 0; a < n; a++, c++)
+                    l += in->data[(size_t)std::min(y0 + b * 2, in->h - 1) * in->stride + std::min(x0 + a * 2, in->w - 1)];
+            const uint8_t *z = uv + (size_t)(y0 / 2) * in->stride + x0 / 2 * 2;
+            const float Y = (float)l / c, R = z[cr] - 128.f, B = z[1 - cr] - 128.f;
+            o[0] = (uint8_t)std::clamp(Y + 1.402f * R, 0.f, 255.f);
+            o[1] = (uint8_t)std::clamp(Y - .344f * B - .714f * R, 0.f, 255.f);
+            o[2] = (uint8_t)std::clamp(Y + 1.772f * B, 0.f, 255.f);
+        }
+    shot.rot = rot == 90 || rot == 180 || rot == 270 ? rot : 0;
+    shot.x = p.x > 0 && p.x < in->w ? (float)p.x / in->w : .5f;
+    shot.y = p.y > 0 && p.y < in->h ? (float)p.y / in->h : .5f;
+    shot.owner = owner;
+}
+}  // namespace
+
+EXPORT int MIALGO_CaptureInitWhenLaunch(void **h, int a, int b, uint8_t *c, char *d, unsigned e, unsigned f, unsigned g,
+                                        unsigned i, int j) {
+    static const auto fn = original<int (*)(void **, int, int, uint8_t *, char *, unsigned, unsigned, unsigned, unsigned, int)>(
+        "_Z28MIALGO_CaptureInitWhenLaunchPPviiPhPcjjjji");
+    if (enabled("persist.camera.cas.depth")) DepthPrepare();
+    return fn ? fn(h, a, b, c, d, e, f, g, i, j) : -1;
+}
+
+EXPORT int MIALGO_CaptureInitEachPic(void **h, s_AlgoBokehImg *in, s_AlgoBokehImg *aux, AlgoBokehRect r, AlgoBokehPoint p,
+                                     AlgoBokehInterface &s, char *a, char *b) {
+    static const auto fn = original<int (*)(void **, s_AlgoBokehImg *, s_AlgoBokehImg *, AlgoBokehRect, AlgoBokehPoint,
+                                            AlgoBokehInterface &, char *, char *)>(
+        "_Z25MIALGO_CaptureInitEachPicPPvP14s_AlgoBokehImgS2_13AlgoBokehRect14AlgoBokehPointR18AlgoBokehInterfacePcS7_");
+    if (h && enabled("persist.camera.cas.depth")) keep(*h, in, p, s.v[1]);
+    return fn ? fn(h, in, aux, r, p, s, a, b) : -1;
+}
+
+EXPORT int MIALGO_CaptureGetDepthProc(void **h, uint8_t *blob, int size, s_AlgoBokehImg *mask) {
+    static const auto fn = original<int (*)(void **, uint8_t *, int, s_AlgoBokehImg *)>(
+        "_Z26MIALGO_CaptureGetDepthProcPPvPhiP14s_AlgoBokehImg");
+    if (!fn) return -1;
+    const int rc = fn(h, blob, size, mask);
+    if (rc || !h || !blob || size < 1024) return rc;
+    std::lock_guard<std::mutex> g(lock);
+    if (!shot.owner || shot.owner != *h) return rc;
+    shot.owner = nullptr;
+    // 16 byte đầu để ngỏ, phần còn lại mã hoá. Giải trên bản sao, chỉ chép lại khi đã sửa xong.
+    static char key[] = "91310104MA1FRF5J8GXMDSSFZczyd16";
+    std::vector<uint8_t> b(blob, blob + size);
+    MialgoEnCodeData(b.data(), 16, key, 32);
+    MialgoDeCodeData(b.data(), size, key, 32);
+    char tagI[16] = "MCINTERFACE", tagD[16] = "MCBOKEHDEPTH";
+    const int i = calKMP((char *)b.data(), size, tagI), d = calKMP((char *)b.data(), size, tagD);
+    if (i < 0 || d < 0 || i > size - 32 || d > size - 32) {
+        LOG("không đọc được khối độ sâu (%d, %d)", i, d);
+        return rc;
+    }
+    auto at = [&](int o) { int v; memcpy(&v, &b[o], 4); return v; };
+    const int w = at(i + 0x14), ht = at(i + 0x18), n = at(d + 0x10);
+    if (w < 64 || ht < 64 || w > 8192 || ht > 8192 || (int64_t)w * ht != n || n > size - d - 0x14) {
+        LOG("cỡ độ sâu lạ: %dx%d, %d byte", w, ht, n);
+        return rc;
+    }
+    if (!DepthRefine(&b[d + 0x14], w, ht, shot.rgb.data(), shot.rot, shot.x, shot.y)) return rc;
+    MialgoEnCodeData(b.data(), size, key, 32);
+    MialgoDeCodeData(b.data(), 16, key, 32);
+    std::copy(b.begin(), b.end(), blob);
+    return rc;
+}
+
+// ---------------------------------------------------------------- làm đẹp
+// Hai hàm này nằm trong chính libmialgoengine.so. Địa chỉ gốc tính từ hàm now_ms cạnh đó;
+// patch_engine.py kiểm khoảng cách trước khi vá.
+namespace mialgo {
+struct MiImageBuffer { int format, w, h, strideY, strideUV, pad[5]; uint8_t *y, *uv; };
+struct SkinBeautifier {
+    double now_ms();
+    int processYUVArcsoft(MiImageBuffer *in, MiImageBuffer *out);
+    void setUi9_BeautyParamsValue(bool, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
+};
+}  // namespace mialgo
+extern "C" char engine_mark[] __asm__("_ZN6mialgo14SkinBeautifier6now_msEv");
+#define AT_YUV (0x5cd84 - 0x5dd18)
+#define AT_SET (0x5bd5c - 0x5dd18)
+
+static int smooth;   // thanh "Mịn da" của app Camera
+
+EXPORT void mialgo::SkinBeautifier::setUi9_BeautyParamsValue(bool m, int slim, int eye, int skin, int a, int b, int c, int d,
+                                                             int e, int f, int g, int h, int i, int j, int k, int l) {
+    smooth = skin;
+    static std::once_flag once;
+    if (enabled("persist.camera.cas.skin")) std::call_once(once, SkinPrepare);
+    using Fn = void (*)(SkinBeautifier *, bool, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
+    // Bộ làm đẹp gốc xoá hết vân da; để nó làm nhẹ, phần da do SkinPass lo.
+    const int own = enabled("persist.camera.cas.skin") ? (skin + 2) / 4 : skin;
+    ((Fn)(engine_mark + AT_SET))(this, m, slim, eye, own, a, b, c, d, e, f, g, h, i, j, k, l);
+}
+
+EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageBuffer *out) {
+    using Fn = int (*)(SkinBeautifier *, MiImageBuffer *, MiImageBuffer *);
+    const int rc = ((Fn)(engine_mark + AT_YUV))(this, in, out);
+    if (!out || !out->y || !out->uv || (out->format != 0x23 && out->format != 0x11) || !enabled("persist.camera.cas.skin"))
+        return rc;
+    const double t = now();
+    const bool crFirst = out->format == 0x11;
+    const float level = std::clamp(smooth, 0, 100) / 100.f;
+    const float white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1);
+    std::vector<float> ai(256 * 256);
+    const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data());
+    const float skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level,
+                                known ? ai.data() : nullptr, known == 2);
+    LOG("làm đẹp %dx%d: người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, %.0f ms", out->w, out->h, known, smooth, white, skin * 100, now() - t);
+    return rc;
+}

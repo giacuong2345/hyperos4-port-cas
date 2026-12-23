@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Build lại prebuilt/libmiphone_bokeh_xi15.so (chưa có trọng số, make_depth.py điền lúc port).
+# NDK=<android-ndk-r27c> MNN=<mã nguồn MNN 3.2.0> CAS=<vendor/lib64 của ROM gốc> bash build.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+: "${NDK:?}" "${MNN:?}" "${CAS:?}"
+bin=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin cc=$bin/aarch64-linux-android30-clang
+if [ ! -f "$MNN/b64/libMNN.a" ]; then
+  cmake -S "$MNN" -B "$MNN/b64" -G Ninja -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+    -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cc++" -DCMAKE_ASM_COMPILER="$cc" \
+    -DCMAKE_AR="$bin/llvm-ar" -DCMAKE_RANLIB="$bin/llvm-ranlib" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DMNN_BUILD_SHARED_LIBS=OFF -DMNN_SEP_BUILD=OFF \
+    -DMNN_OPENCL=ON -DMNN_ARM82=ON -DMNN_BUILD_TOOLS=OFF -DMNN_KLEIDIAI=OFF \
+    -DCMAKE_CXX_FLAGS='-fvisibility=hidden -ffunction-sections -fdata-sections -g0' \
+    -DCMAKE_C_FLAGS='-ffunction-sections -fdata-sections -g0'
+  ninja -C "$MNN/b64" MNN
+fi
+mkdir -p prebuilt
+# SkinBeautifier::now_ms để ngỏ, lấy từ libmialgoengine.so lúc nạp
+out=${OUT:-prebuilt/libmiphone_bokeh_xi15.so}
+"$cc++" -O3 -std=c++17 -fPIC -shared -fvisibility=hidden -fvisibility-inlines-hidden -fstack-protector-strong \
+  -Wall -Wextra -Werror -Wno-unused-parameter ${EXTRA:-} -I"$MNN/include" shim.cpp depth.cpp skin.cpp skin_net.cpp -o "$out" \
+  -Wl,--whole-archive "$MNN/b64/libMNN.a" -Wl,--no-whole-archive -Wl,--exclude-libs,ALL -static-libstdc++ -l:libunwind.a \
+  -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-s -Wl,-soname,libmiphone_bokeh_xi15.so \
+  -Wl,--no-as-needed "$CAS/libmiphone_bokeh_proc.so" "$CAS/libmiphone_bokeh_gpf.so" -Wl,--as-needed -llog -lm -ldl -Wl,--allow-shlib-undefined
