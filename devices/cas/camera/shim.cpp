@@ -200,7 +200,7 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     if (!out || !out->y || !out->uv || (out->format != 0x23 && out->format != 0x11)) return rc;
     const double t = now();
     const bool crFirst = out->format == 0x11;
-    std::vector<float> ai(256 * 256);
+    std::vector<float> ai(2 * 256 * 256);
     const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data());
     float white = 0, skin = 0, noise = 0;
     if (known && enabled("persist.camera.cas.skin")) {   // không có người thì không đoán da theo màu

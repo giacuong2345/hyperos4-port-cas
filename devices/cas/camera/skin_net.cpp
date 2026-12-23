@@ -139,7 +139,11 @@ int SkinMask(const uint8_t *yp, int ys, const uint8_t *uv, int uvs, int w, int h
         best = turn;
         face = seen;
         for (int y = 0; y < SIDE; y++)
-            for (int x = 0; x < SIDE; x++) out[from(turn, x, y)] = prob[(y * SIDE + x) * KIND + BODY] + prob[(y * SIDE + x) * KIND + FACE];
+            for (int x = 0; x < SIDE; x++) {
+                const float *p = &prob[(y * SIDE + x) * KIND];
+                out[from(turn, x, y)] = p[BODY] + p[FACE];
+                out[PIX + from(turn, x, y)] = p[FACE];
+            }
     }
     LOG("tách da: chiều %d, điểm %.0f, %.0f ms", best * 90, score,
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());

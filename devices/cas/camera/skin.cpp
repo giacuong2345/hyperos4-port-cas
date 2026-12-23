@@ -75,6 +75,99 @@ inline float step(float x, float a, float b) {
     x = std::clamp((x - a) / (b - a), 0.f, 1.f);
     return x * x * (3 - 2 * x);
 }
+
+// Lấy một lớp 256x256 của mạng về cỡ bản thu nhỏ.
+Plane layer(const float *ai, int W, int H) {
+    Plane o((size_t)W * H);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const float u = std::clamp((x + .5f) * 256 / W - .5f, 0.f, 254.99f), v = std::clamp((y + .5f) * 256 / H - .5f, 0.f, 254.99f);
+            const float *a = ai + (int)v * 256 + (int)u, g = u - (int)u, h = v - (int)v;
+            o[(size_t)y * W + x] = (a[0] * (1 - g) + a[1] * g) * (1 - h) + (a[256] * (1 - g) + a[257] * g) * h;
+        }
+    return o;
+}
+
+// Loang từ k0 qua các điểm ok(), ghi vào run.
+template <class F> void flood(uint32_t k0, int W, size_t N, std::vector<uint8_t> &seen, std::vector<uint32_t> &run, F ok) {
+    run.assign(1, k0);
+    seen[k0] = 1;
+    for (size_t i = 0; i < run.size(); i++) {
+        const size_t k = run[i], x = k % W;
+        auto go = [&](size_t n) { if (!seen[n] && ok(n)) { seen[n] = 1; run.push_back((uint32_t)n); } };
+        if (x) go(k - 1);
+        if (x + 1 < (size_t)W) go(k + 1);
+        if (k >= (size_t)W) go(k - W);
+        if (k + W < N) go(k + W);
+    }
+}
+
+// Tìm môi: trên từng khuôn mặt, mảng đỏ hồng hơn da mặt lớn và đặc nhất (mắt, cánh mũi, viền tóc
+// đều nhỏ hoặc mảnh hơn). Trả về mặt nạ mềm, toàn 0 nếu không chắc.
+Plane lips(const Plane &Y, Plane B, Plane R, const Plane &F, int W, int H) {
+    const size_t N = Y.size();
+    Plane L(N, 0.f), score(N, 0.f);
+    box(B, W, H, 1); box(R, W, H, 1);
+    std::vector<uint8_t> seen(N), used(N), in(N);
+    std::vector<uint32_t> face, run, best;
+    for (size_t k0 = 0; k0 < N; k0++) {
+        if (seen[k0] || F[k0] < .6f) continue;
+        flood((uint32_t)k0, W, N, seen, face, [&](size_t n) { return F[n] >= .6f; });
+        if (face.size() < std::max<size_t>(400, N / 600)) continue;
+        // Màu quy về cùng độ sáng rồi so với trung vị của chính mặt đó.
+        auto norm = [&](const Plane &c, size_t k) { return c[k] / std::max(Y[k], 40.f) * 150; };
+        auto mid = [&](std::vector<float> &v) { auto m = v.begin() + v.size() / 2; std::nth_element(v.begin(), m, v.end()); return *m; };
+        std::vector<float> v(face.size());
+        for (size_t i = 0; i < v.size(); i++) v[i] = norm(R, face[i]);
+        const float r0 = mid(v);
+        for (size_t i = 0; i < v.size(); i++) v[i] = norm(B, face[i]);
+        const float b0 = mid(v);
+        int x0 = W, x1 = 0, y0 = H, y1 = 0;
+        for (size_t i = 0; i < v.size(); i++) {
+            const size_t k = face[i];
+            score[k] = v[i] = norm(R, k) - r0 + .6f * (norm(B, k) - b0);
+            in[k] = 1;
+            x0 = std::min<int>(x0, k % W); x1 = std::max<int>(x1, k % W);
+            y0 = std::min<int>(y0, k / W); y1 = std::max<int>(y1, k / W);
+        }
+        const float c = mid(v);
+        for (float &a : v) a = std::fabs(a - c);
+        const float need = std::max(6.f, 3.7f * mid(v));
+        // Bỏ phần mảnh: chỉ giữ điểm mà quanh nó cũng đỏ.
+        const int r = std::clamp((int)std::lround(std::sqrt((double)face.size()) / 60), 1, 4);
+        auto deep = [&](size_t k) {
+            const int x = k % W, y = k / W;
+            if (x < r || y < r || x >= W - r || y >= H - r) return false;
+            for (int j = -r; j <= r; j += r)
+                for (int i = -r; i <= r; i += r) { const size_t n = k + (long)j * W + i; if (!in[n] || score[n] <= need || Y[n] < 40) return false; }
+            return true;
+        };
+        double top = 0, second = 0;
+        for (uint32_t k : face) {
+            if (used[k] || !deep(k)) continue;
+            flood(k, W, N, used, run, deep);
+            double sum = 0;
+            for (uint32_t n : run) sum += score[n];
+            if (sum > top) { second = top; top = sum; best = run; } else second = std::max(second, sum);
+        }
+        const double part = top > 0 ? (double)best.size() / face.size() : 0;
+        if (part > .003 && part < .12 && top > 1.25 * second) {
+            // Nới lại ra tới mép môi; mép mềm theo độ đỏ.
+            const int g = 2 * r + 1;
+            for (uint32_t k : best)
+                for (int j = -g; j <= g; j++)
+                    for (int i = -g; i <= g; i++) {
+                        const int x = (int)(k % W) + i, y = (int)(k / W) + j;
+                        if (x < 0 || y < 0 || x >= W || y >= H || i * i + j * j > g * g) continue;
+                        const size_t n = (size_t)y * W + x;
+                        if (in[n]) L[n] = step(score[n], .55f * need, 1.3f * need);
+                    }
+        }
+        for (uint32_t k : face) in[k] = 0;
+    }
+    box(L, W, H, 1);
+    return L;
+}
 }  // namespace
 
 float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crFirst, float level,
@@ -114,15 +207,10 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     // không thấy ai, thì lấy cụm màu đông nhất trong dải màu da.
     Plane seed(N, 1.f), P(N);
     double found = 0;
-    if (ai)
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++) {
-                const float u = std::clamp((x + .5f) * 256 / W - .5f, 0.f, 254.99f), v = std::clamp((y + .5f) * 256 / H - .5f, 0.f, 254.99f);
-                const float *a = ai + (int)v * 256 + (int)u, g = u - (int)u, h1 = v - (int)v;
-                const size_t k = (size_t)y * W + x;
-                P[k] = (a[0] * (1 - g) + a[1] * g) * (1 - h1) + (a[256] * (1 - g) + a[257] * g) * h1;
-                found += P[k] > .75f && M[k] > .6f;
-            }
+    if (ai) {
+        P = layer(ai, W, H);
+        for (size_t k = 0; k < N; k++) found += P[k] > .75f && M[k] > .6f;
+    }
     const bool face = found > N * .0012;
     if (face)
         for (size_t k = 0; k < N; k++) seed[k] = P[k] > .75f;
@@ -169,19 +257,10 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     std::vector<uint32_t> run;
     for (size_t k0 = 0; k0 < N; k0++) {
         if (seen[k0] || M[k0] < .12f) continue;
-        run.assign(1, (uint32_t)k0);
-        seen[k0] = 1;
+        flood((uint32_t)k0, W, N, seen, run, [&](size_t n) { return M[n] >= .12f; });
         size_t good = 0;
         double sure = 0;
-        for (size_t i = 0; i < run.size(); i++) {
-            const size_t k = run[i], x = k % W;
-            good += core[k]; sure += P[k];
-            auto go = [&](size_t n) { if (!seen[n] && M[n] >= .12f) { seen[n] = 1; run.push_back((uint32_t)n); } };
-            if (x) go(k - 1);
-            if (x + 1 < (size_t)W) go(k + 1);
-            if (k >= (size_t)W) go(k - W);
-            if (k + W < N) go(k + W);
-        }
+        for (uint32_t k : run) { good += core[k]; sure += P[k]; }
         if (run.size() < N / 5000 || good < run.size() * .45 || (face && sure < run.size() * .22))
             for (uint32_t k : run) M[k] = 0;
     }
@@ -243,6 +322,10 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         for (size_t k = 0; k < N; k++) M[k] = std::clamp(IP[k] * Y[k] + II[k], 0.f, 1.f) * step(M[k] + P[k], .15f, .7f);
     }
     const int s = std::max(W, H);
+    // Môi tách riêng khỏi da: không làm đều, không làm mịn, màu không lem sang da quanh miệng.
+    const Plane L = ai ? lips(Y, B, R, layer(ai + 256 * 256, W, H), W, H) : Plane(N, 0.f);
+    if (ai)
+        for (size_t k = 0; k < N; k++) M[k] *= 1 - L[k];
     // Vân da cỡ vài điểm ảnh: ảnh mẫu chỉ còn khoảng một phần ba so với ảnh máy chụp.
     const Plane yFine = smooth(Y, M, W, H, std::max(1, s / 250));
     const Plane yMid = smooth(Y, M, W, H, std::max(1, s / 160)), yLow = smooth(Y, M, W, H, s / 28);
@@ -270,7 +353,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Nâng sáng theo tỉ lệ: lông mày, mắt, sợi tóc tối hơn da quanh nó thì nâng ít đi tương
         // ứng nên giữ độ đậm, và không có ngưỡng nào để sinh vệt.
         const float rel = std::clamp(Y[k] / std::max(yLow[k], 1.f), 0.f, 1.f);
-        const float m = M[k] * strength * step(rel, .2f, .6f);
+        const float m = M[k] * strength * step(rel, .2f, .6f), lip = L[k];
         // Vết loang cỡ vừa giảm 65%; khối sáng tối lớn (hình dáng tay, mặt) chỉ dịu đi 14%.
         const float blot = std::clamp(yMid[k] - yLow[k], -12.f, 12.f);
         const float shade = std::clamp(yLow[k] - mean, -45.f, 45.f);
@@ -279,14 +362,24 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         const float lit = step(yLow[k], .5f * mean, 1.02f * mean);
         const float lift = glow * (.12f + .88f * lit) * (1 - step(yLow[k], 185, 238)) * rel * std::sqrt(rel);
         const float fine = Y[k] - yFine[k], soft = soften * fine * (1 - step(std::fabs(fine), 9, 20));
-        dY[k] = m * (lift - soft - (.1f + .5f * level) * blot * (.4f + .6f * lit) - .05f * level * lit * shade);
+        // Môi sáng lên ít hơn da để còn độ đậm.
+        dY[k] = .6f * lip * lift + m * (lift - soft - (.1f + .5f * level) * blot * (.4f + .6f * lit) - .05f * level * lit * shade);
         // Chỗ lệch màu nhiều (môi, má hồng, hình xăm) không làm đều.
         const float eb = bLow[k] - bMid[k], er = rLow[k] - rMid[k];
         const float same = 1 - step(std::hypot(eb, er), 2, 11);
         const float out = yLow[k] + dY[k], tint = .2f, all = (.35f + .65f * same) * (.45f + .55f * lit) * .45f;
         dB[k] = m * (.55f * same * eb + tint * same * std::max(tone(TONE_B, out) - bLow[k], -2.f) + all * bAll);
         dR[k] = m * (.55f * same * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 1.f : 12.f) + all * rAll);
-        M[k] = m;
+        if (lip > 0) {
+            // Môi sáng lên thì màu lên theo, không thì trông bạc. Môi nhợt thêm chút hồng; môi đã
+            // đậm hoặc có son giữ nguyên.
+            const float c = std::hypot(B[k], R[k]) / std::max(Y[k], 40.f), pale = 1 - step(c, .3f, .5f);
+            const float gain = std::min((Y[k] + dY[k]) / std::max(Y[k], 40.f), 1.25f) * (1 + .09f * pale) - 1;
+            const float rosy = .5f * pale * std::clamp(-.4f * R[k] - B[k], 0.f, 8.f);   // bớt ngả nâu vàng
+            dR[k] += lip * std::clamp(gain * R[k], 0.f, 12.f);
+            dB[k] += lip * (std::clamp(gain * B[k], -6.f, 6.f) + rosy);
+        }
+        M[k] = std::max(m, .05f * lip);   // môi vẫn được ghi ra, vân gần như nguyên
     }
     // Ghi ra cỡ đầy đủ. Texture = phần chênh giữa điểm ảnh và nền 3x3 điểm thu nhỏ quanh nó.
     rows(h / 2, [&](int r0, int r1) {
