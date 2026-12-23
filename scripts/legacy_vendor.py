@@ -20,6 +20,7 @@ import zipfile
 import zlib
 
 import patch_camera
+import tune_video
 
 T, B, LAUNCHERS, POLICY, NFC_APK, AI = sys.argv[1:7]
 V = f"{B}/vendor"
@@ -481,6 +482,7 @@ def camera():
     shutil.copymode(engine, engine + ".new")
     os.replace(engine + ".new", engine)
     log("camera: độ sâu chân dung dùng mạng Xiaomi 15 trên GPU, da xử lý theo mạng tách da")
+    tune_video.main(f"{V}/lib64/camera")
 
 
 def vibrator():

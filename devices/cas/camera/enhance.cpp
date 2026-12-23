@@ -3,6 +3,7 @@
 // trên cùng một cảnh): trời xanh đậm, cây xanh bớt vàng, vùng tối có chi tiết thì sáng lên.
 // Mảng trơn giữ nguyên để không nổi nhiễu; mép đã rõ không bị viền sáng; da làm rất nhẹ.
 #include "enhance.h"
+#include "enhance_gpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -49,6 +50,7 @@ void box(Plane &a, int w, int h, int r) {
     }
 }
 
+struct Shift { int8_t b, r; };
 const int PAD = 5;
 const float G[4] = {.28f, .22f, .11f, .03f};
 
@@ -91,73 +93,12 @@ struct Strip {
 };
 }  // namespace
 
-float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crFirst, const float *skin) {
-    if (!yp || !uv || w < 512 || h < 512 || ys < w || uvs < w) return 0;
-    // Bản thu nhỏ cho tương phản vùng: phần chênh so với nền đã giữ mép.
-    const int q = std::max(2, std::max(w, h) / 800), W = w / q, H = h / q;
-    const size_t N = (size_t)W * H;
-    Plane Y(N), keep(N, 1.f);
-    rows(H, [&](int a, int b) {
-        for (int y = a; y < b; y++)
-            for (int x = 0; x < W; x++) {
-                int s = 0;
-                for (int j = 0; j < q; j++)
-                    for (int i = 0; i < q; i++) s += yp[(size_t)(y * q + j) * ys + x * q + i];
-                Y[(size_t)y * W + x] = (float)s / (q * q);
-            }
-    });
-    if (skin) {
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - .85f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
-        box(keep, W, H, 3);
-    }
-    const int r = std::max(8, std::max(W, H) / 40);
-    Plane m(Y), c(N), a(N), b(N);
-    for (size_t k = 0; k < N; k++) c[k] = Y[k] * Y[k];
-    box(m, W, H, r); box(c, W, H, r);
-    for (size_t k = 0; k < N; k++) {
-        const float v = std::max(c[k] - m[k] * m[k], 0.f);
-        a[k] = v / (v + 225); b[k] = m[k] * (1 - a[k]);
-    }
-    box(a, W, H, r); box(b, W, H, r);
-    // Trời đêm phải giữ tối: không nâng sáng chỗ xám hoặc ngả xanh lam, nếu không trời loang sáng quanh đèn.
-    const int cb = crFirst, cr = !crFirst;
-    Plane sky(N);
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            const uint8_t *z = uv + (size_t)std::min(y * q / 2, h / 2 - 1) * uvs + (size_t)(x * q / 2) * 2;
-            sky[(size_t)y * W + x] = step(z[cb] - 128.f, -5, 1);
-        }
-    box(sky, W, H, 2);
-    std::vector<float> order(Y);
-    std::nth_element(order.begin(), order.begin() + N / 2, order.end());
-    const float dark = step(105 - order[N / 2], 0, 60);   // cảnh càng tối càng nâng
-    for (size_t k = 0; k < N; k++) {
-        const float base = a[k] * Y[k] + b[k], d = Y[k] - base;
-        const float lift = 20 * dark * step(base, 10, 45) * (1 - step(base, 80, 170)) * (1 - sky[k]);
-        c[k] = (12 * std::tanh(d * .45f / 12) + lift) * keep[k];
-    }
-    // Độ nhiễu: mức chi tiết của các mảng trơn nhất.
-    std::vector<int> hist(400);
-    int total = 0;
-    {
-        Strip s;
-        for (int i = 1; i < 10; i++) {
-            const int y0 = (int)((int64_t)h * i / 10);
-            s.load(yp, ys, w, h, y0, y0 + 2);
-            for (int x = 4; x < w - 4; x += 4) {
-                const float l = s.src[(size_t)PAD * w + x];
-                if (l < 20 || l > 240) continue;
-                hist[std::min((int)(s.act[(size_t)PAD * w + x] * 40), 399)]++; total++;
-            }
-        }
-    }
-    float noise = .5f;
-    for (int i = 0, s = 0; i < 400 && total; i++)
-        if ((s += hist[i]) * 4 >= total) { noise = std::clamp((i + .5f) / 40, .15f, 4.f); break; }
-    const float lo = 2.4f * noise + .6f, hi = 6 * noise + 2, power = .9f * (1 - .5f * step(noise, 1, 3));
-    float curve[256];   // cong nhẹ: tối sâu hơn, sáng trong hơn, hai đầu giữ nguyên
-    for (int i = 0; i < 256; i++) curve[i] = 3.f * std::sin((i - 110) * 3.14159f / 110) * step((float)i, 8, 60) * (1 - step((float)i, 185, 225));
+void EnhanceCpu(const EnhanceJob &job) {
+    uint8_t *const yp = job.y, *const uv = job.uv;
+    const int ys = job.ys, uvs = job.uvs, w = job.w, h = job.h, q = job.q, W = job.W, H = job.H, cb = job.cb, cr = 1 - cb;
+    const float *const c = job.lc, *const keep = job.keep, *const curve = job.curve, *const night = job.night;
+    const float lo = job.lo, hi = job.hi, power = job.power;
+    const Shift *const table = reinterpret_cast<const Shift *>(job.table);
     // Dải nào cũng phải đọc ảnh gốc ở mép dải bên cạnh, nên ghi ra bản riêng rồi mới chép về.
     std::vector<uint8_t> out((size_t)w * h);
     rows(h, [&](int from, int to) {
@@ -201,8 +142,93 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     rows(h, [&](int from, int to) {
         for (int y = from; y < to; y++) std::copy_n(&out[(size_t)y * w], w, yp + (size_t)y * ys);
     });
+    rows(h / 2, [&](int from, int to) {
+        for (int y = from; y < to; y++) {
+            uint8_t *z = uv + (size_t)y * uvs;
+            const uint8_t *l = yp + (size_t)y * 2 * ys;
+            const float *k0 = &keep[(size_t)std::min(y * 2 / q, H - 1) * W];
+            for (int x = 0; x + 1 < w; x += 2) {
+                const size_t at = (size_t)z[x + cb] * 256 + z[x + cr];
+                const Shift s = table[at], d = table[at + 65536];
+                const float e = night[l[x]], sb = s.b + (d.b - s.b) * e, sr = s.r + (d.r - s.r) * e;
+                const float k = k0[std::min(x / q, W - 1)] / 8, n = ((x * 97 + y * 57) & 255) / 256.f;
+                z[x + cb] = (uint8_t)std::clamp(z[x + cb] + sb * k + n, 0.f, 255.f);
+                z[x + cr] = (uint8_t)std::clamp(z[x + cr] + sr * k + n, 0.f, 255.f);
+            }
+        }
+    });
+}
+
+float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crFirst, const float *skin,
+                  bool gpuOn, bool *usedGpu) {
+    if (usedGpu) *usedGpu = false;
+    if (!yp || !uv || w < 512 || h < 512 || ys < w || uvs < w) return 0;
+    // Bản thu nhỏ cho tương phản vùng: phần chênh so với nền đã giữ mép.
+    const int q = std::max(2, std::max(w, h) / 800), W = w / q, H = h / q;
+    const size_t N = (size_t)W * H;
+    Plane Y(N), keep(N, 1.f);
+    rows(H, [&](int a, int b) {
+        for (int y = a; y < b; y++)
+            for (int x = 0; x < W; x++) {
+                int s = 0;
+                for (int j = 0; j < q; j++)
+                    for (int i = 0; i < q; i++) s += yp[(size_t)(y * q + j) * ys + x * q + i];
+                Y[(size_t)y * W + x] = (float)s / (q * q);
+            }
+    });
+    if (skin) {
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - .85f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
+        box(keep, W, H, 3);
+    }
+    const int r = std::max(8, std::max(W, H) / 40);
+    Plane m(Y), c(N), a(N), b(N);
+    for (size_t k = 0; k < N; k++) c[k] = Y[k] * Y[k];
+    box(m, W, H, r); box(c, W, H, r);
+    for (size_t k = 0; k < N; k++) {
+        const float v = std::max(c[k] - m[k] * m[k], 0.f);
+        a[k] = v / (v + 225); b[k] = m[k] * (1 - a[k]);
+    }
+    box(a, W, H, r); box(b, W, H, r);
+    // Trời đêm phải giữ tối: không nâng sáng chỗ xám hoặc ngả xanh lam, nếu không trời loang sáng quanh đèn.
+    const int cb = crFirst;
+    Plane sky(N);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const uint8_t *z = uv + (size_t)std::min(y * q / 2, h / 2 - 1) * uvs + (size_t)(x * q / 2) * 2;
+            sky[(size_t)y * W + x] = step(z[cb] - 128.f, -5, 1);
+        }
+    box(sky, W, H, 2);
+    std::vector<float> order(Y);
+    std::nth_element(order.begin(), order.begin() + N / 2, order.end());
+    const float dark = step(105 - order[N / 2], 0, 60);   // cảnh càng tối càng nâng
+    for (size_t k = 0; k < N; k++) {
+        const float base = a[k] * Y[k] + b[k], d = Y[k] - base;
+        const float lift = 20 * dark * step(base, 10, 45) * (1 - step(base, 80, 170)) * (1 - sky[k]);
+        c[k] = (12 * std::tanh(d * .45f / 12) + lift) * keep[k];
+    }
+    // Độ nhiễu: mức chi tiết của các mảng trơn nhất.
+    std::vector<int> hist(400);
+    int total = 0;
+    {
+        Strip s;
+        for (int i = 1; i < 10; i++) {
+            const int y0 = (int)((int64_t)h * i / 10);
+            s.load(yp, ys, w, h, y0, y0 + 2);
+            for (int x = 4; x < w - 4; x += 4) {
+                const float l = s.src[(size_t)PAD * w + x];
+                if (l < 20 || l > 240) continue;
+                hist[std::min((int)(s.act[(size_t)PAD * w + x] * 40), 399)]++; total++;
+            }
+        }
+    }
+    float noise = .5f;
+    for (int i = 0, s = 0; i < 400 && total; i++)
+        if ((s += hist[i]) * 4 >= total) { noise = std::clamp((i + .5f) / 40, .15f, 4.f); break; }
+    const float lo = 2.4f * noise + .6f, hi = 6 * noise + 2, power = .9f * (1 - .5f * step(noise, 1, 3));
+    float curve[256];   // cong nhẹ: tối sâu hơn, sáng trong hơn, hai đầu giữ nguyên
+    for (int i = 0; i < 256; i++) curve[i] = 3.f * std::sin((i - 110) * 3.14159f / 110) * step((float)i, 8, 60) * (1 - step((float)i, 185, 225));
     // Màu theo sắc: bảng tra (Cb, Cr) -> độ lệch, đơn vị 1/8. Màu gần xám và màu đã rất đậm giữ nguyên.
-    struct Shift { int8_t b, r; };
     // Bảng thứ hai cho chỗ tối: trời đêm nhạt màu vẫn được làm xanh, còn rèm, tường xám thì không.
     std::vector<Shift> table(2 * 256 * 256);
     for (int m = 0; m < 2; m++)
@@ -222,20 +248,11 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
             }
     float night[256];
     for (int i = 0; i < 256; i++) night[i] = dark * (1 - step((float)i, 45, 95));
-    rows(h / 2, [&](int from, int to) {
-        for (int y = from; y < to; y++) {
-            uint8_t *z = uv + (size_t)y * uvs;
-            const uint8_t *l = yp + (size_t)y * 2 * ys;
-            const float *k0 = &keep[(size_t)std::min(y * 2 / q, H - 1) * W];
-            for (int x = 0; x + 1 < w; x += 2) {
-                const size_t at = (size_t)z[x + cb] * 256 + z[x + cr];
-                const Shift s = table[at], d = table[at + 65536];
-                const float e = night[l[x]], sb = s.b + (d.b - s.b) * e, sr = s.r + (d.r - s.r) * e;
-                const float k = k0[std::min(x / q, W - 1)] / 8, n = ((x * 97 + y * 57) & 255) / 256.f;
-                z[x + cb] = (uint8_t)std::clamp(z[x + cb] + sb * k + n, 0.f, 255.f);
-                z[x + cr] = (uint8_t)std::clamp(z[x + cr] + sr * k + n, 0.f, 255.f);
-            }
-        }
-    });
+    const EnhanceJob job{yp, ys, uv, uvs, w, h, cb, q, W, H, c.data(), keep.data(), lo, hi, power, curve, night, &table[0].b};
+    if (gpuOn && EnhanceGpu(job)) {
+        if (usedGpu) *usedGpu = true;
+    } else {
+        EnhanceCpu(job);
+    }
     return noise;
 }

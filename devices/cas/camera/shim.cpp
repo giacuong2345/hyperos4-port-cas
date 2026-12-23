@@ -17,6 +17,7 @@
 
 #include "depth.h"
 #include "enhance.h"
+#include "enhance_gpu.h"
 #include "skin.h"
 #include "skin_net.h"
 
@@ -177,6 +178,7 @@ EXPORT void mialgo::MiaNodeSkinBeautifier::updateBeautyParams(void *meta) {
     bool &wanted = *((bool *)this + 0x1a18);   // có thanh nào khác 0 không
     natural = !wanted && always();
     if (natural) wanted = true;
+    if (enabled("persist.camera.cas.enhance") && enabled("persist.camera.cas.gpu")) EnhanceWarm();
 }
 
 EXPORT void mialgo::SkinBeautifier::setUi9_BeautyParamsValue(bool m, int slim, int eye, int skin, int a, int b, int c, int d,
@@ -207,9 +209,11 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
         skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level, ai.data(), known == 2);
     }
     const double t2 = now();
+    bool gpu = false;
     if (enabled("persist.camera.cas.enhance"))
-        noise = EnhancePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, known ? ai.data() : nullptr);
-    LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, %.0f + %.0f ms", out->w, out->h,
-        natural ? "mặc định" : "làm đẹp", known, smooth, white, skin * 100, noise, t2 - t, now() - t2);
+        noise = EnhancePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, known ? ai.data() : nullptr,
+                            enabled("persist.camera.cas.gpu"), &gpu);
+    LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, %.0f + %.0f ms (%s)", out->w, out->h,
+        natural ? "mặc định" : "làm đẹp", known, smooth, white, skin * 100, noise, t2 - t, now() - t2, gpu ? "GPU" : "CPU");
     return rc;
 }

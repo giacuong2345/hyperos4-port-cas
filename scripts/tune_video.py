@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Chỉnh màu, độ nét và chống rung của video trong bảng thông số camera của ROM gốc.
+
+Các bảng này do chip ảnh (ISP) và bộ chống rung đọc, nên không thêm việc cho CPU/GPU.
+Mỗi chế độ có bảng riêng: ảnh chụp dùng bảng khác, ở đây chỉ sửa bảng của khung ngắm và video.
+Sửa số tại chỗ, không đổi kích thước tệp. Bố cục khác với dự kiến thì dừng.
+
+  tune_video.py <vendor/lib64/camera>
+"""
+import colorsys
+import glob
+import math
+import os
+import struct
+import sys
+
+SNAPSHOT = 1
+CCT = 782           # số float của một vùng nhiệt độ màu: 4 đầu, 24x16 sắc, 24x16 độ đậm, 10 cuối
+ASF = 1056          # số float của một vùng sáng trong bảng làm nét
+
+
+def step(x, a, b):
+    x = min(max((x - a) / (b - a), 0), 1)
+    return x * x * (3 - 2 * x)
+
+
+class Tuning:
+    def __init__(self, path):
+        self.path = path
+        with open(path, "rb") as f:
+            self.d = bytearray(f.read())
+        if not self.d.startswith(b"QTI Chromatix Header\0"):
+            raise SystemExit(f"{path}: không phải tệp thông số camera")
+        # ba vùng (loại, vị trí, dài): ký hiệu, dữ liệu, cây chế độ
+        sec = {k: (o, n) for k, o, n in (struct.unpack_from("<3Q", self.d, p) for p in (0xa0, 0xb8, 0xd0))}
+        # tệp nhỏ và tệp lớn đều xếp theo thứ tự này
+        if set(sec) != {0, 1, 2} or sum(sec[2]) > len(self.d):
+            raise SystemExit(f"{path}: bố cục lạ")
+        self.base = sec[1][0]
+        self.sym, self.mode = {}, {}
+        first = self.d.find(b"revision\0") - 8
+        for p in range(first, sum(sec[0]) - 71, 72):
+            i, name, _, mode, off, size = struct.unpack_from("<Q32s4Q", self.d, p)
+            self.sym[i] = (name.split(b"\0")[0].decode("latin1"), mode, self.base + off, size)
+        for p in range(sec[2][0], sum(sec[2]) - 31, 32):
+            i, _, kind, _, parent = struct.unpack_from("<5i", self.d, p)
+            self.mode[i] = (kind & 0xffff, kind >> 16, parent)
+
+    def usecase(self, m):
+        """Chế độ dùng (1 là ảnh chụp, 2 là video), None nếu bảng dùng chung."""
+        for _ in range(12):
+            kind, value, parent = self.mode[m]
+            if kind == 2:
+                return value
+            if not parent:
+                return None
+            m = parent
+        return None
+
+    def floats(self, o, n):
+        return struct.unpack_from(f"<{n}f", self.d, o)
+
+    def under(self, i, name):
+        """Các bảng con mang tên `name` của một khối."""
+        out, todo, seen = [], [i], set()
+        while todo:
+            k = todo.pop()
+            if k in seen:
+                continue
+            seen.add(k)
+            n, _, o, size = self.sym[k]
+            if n == name:
+                out.append(k)
+                continue
+            for p in range(o, o + size - 15, 8):
+                count, child = struct.unpack_from("<2Q", self.d, p)
+                if 0 < count < 200 and child in self.sym and self.sym[child][0].startswith(name[:9]):
+                    todo.append(child)
+        return out
+
+
+def look(h, s, night):
+    """Lệch sắc (độ) và độ đậm của một màu HSV, cùng công thức với EnhancePass của ảnh chụp."""
+    if not s:
+        return 0, 0
+    r, g, b = colorsys.hsv_to_rgb(h / 360, s, 1)
+    k = min(125 / 255 / (.299 * r + .587 * g + .114 * b), 1)
+    r, g, b = r * k * 255, g * k * 255, b * k * 255
+    y = .299 * r + .587 * g + .114 * b
+    cb, cr = (b - y) * .564, (r - y) * .713
+    sat, hue = math.hypot(cb, cr), math.degrees(math.atan2(cr, cb))
+
+    def near(mid, half):
+        return 1 - step(abs(math.remainder(hue - mid, 360)), half * .5, half)
+    blue, green = near(-38, 45), near(165, 38)
+    on = step(sat, 7, 18) * (1 - step(sat, 55, 95))
+    # Video không có mạng tách da: dải màu da giữ nguyên.
+    on *= 1 - max(1 - step(abs(math.remainder(h - 22, 360)), 28, 45), 0)
+    gain = 1 + on * (.08 + (.45 if night else .28) * blue + .12 * green)
+    turn = math.radians(on * (3 * blue * step(-37 - hue, -8, 8) + 8 * near(148, 26)))
+    cb, cr = (cb * math.cos(turn) - cr * math.sin(turn)) * gain, (cb * math.sin(turn) + cr * math.cos(turn)) * gain
+    r, b = y + cr / .713, y + cb / .564
+    g = (y - .299 * r - .114 * b) / .587
+    rgb = [min(max(v / 255, 0), 1) for v in (r, g, b)]
+    h2, s2, _ = colorsys.rgb_to_hsv(*rgb)
+    return math.remainder(h2 * 360 - h, 360), s2 - s
+
+
+LOOK = [[look(15 * i, j / 16, night) for i in range(24) for j in range(16)] for night in (False, True)]
+
+
+def colour(t):
+    done = set()
+    for i, (name, mode, _, _) in t.sym.items():
+        if name != "tdl10_ipe" or t.usecase(mode) == SNAPSHOT:
+            continue
+        for a in t.under(i, "mod_tdl10_aec_data"):
+            _, _, o, size = t.sym[a]
+            for p in range(o, o + size, 48):
+                lux = t.floats(p, 1)[0]
+                k = struct.unpack_from("<Q", t.d, p + 40)[0]
+                if k in done:
+                    continue
+                done.add(k)
+                name, _, c, n = t.sym[k]
+                if name != "mod_tdl10_cct_data" or n % (CCT * 4):
+                    raise SystemExit(f"{t.path}: bảng màu lạ")
+                for q in range(c, c + n, CCT * 4):
+                    v = list(t.floats(q + 16, 768))
+                    if max(map(abs, v[:384])) > 30 or max(map(abs, v[384:])) > 1:
+                        raise SystemExit(f"{t.path}: số trong bảng màu lạ")
+                    for j, (dh, ds) in enumerate(LOOK[lux >= 340]):
+                        if dh:
+                            v[j] = min(max(v[j] + dh, -15), 15)
+                        if ds:
+                            v[384 + j] = min(max(v[384 + j] + ds, -.3), max(.3, v[384 + j]))
+                    struct.pack_into("<768f", t.d, q + 16, *v)
+    return len(done)
+
+
+def sharpen(t):
+    """Chỉ khi đủ sáng: tối mà làm nét thêm thì chỉ thấy nhiễu."""
+    done = set()
+    for i, (name, mode, _, _) in t.sym.items():
+        if name != "asf30_ipe" or t.usecase(mode) != 2:
+            continue
+        for a in t.under(i, "mod_asf30_aec_data"):
+            _, _, o, size = t.sym[a]
+            if size % (ASF * 4):
+                raise SystemExit(f"{t.path}: bảng làm nét lạ")
+            for p in range(o, o + size, ASF * 4):
+                low, _, high = t.floats(p + 16, 3)
+                if not 1 <= low < high < 1000:
+                    raise SystemExit(f"{t.path}: vùng làm nét lạ")
+                if p in done or high > 6:   # độ khuếch đại của cảm biến
+                    continue
+                done.add(p)
+                # hệ số mép sáng và mép tối của lớp mịn, rồi của lớp thô
+                for at, k in ((226, 1.12), (648, 1.2)):
+                    v = t.floats(p + at * 4, 128)
+                    if min(v) < 0 or max(v) > 7.9:
+                        raise SystemExit(f"{t.path}: hệ số làm nét lạ")
+                    struct.pack_into("<128f", t.d, p + at * 4, *(min(x * k, max(x, 2.5)) for x in v))
+    return len(done)
+
+
+# Thứ tự các ô lấy từ mã của com.qti.node.eisv3.so (chỗ chọn biên theo độ phân giải và fps) và tên
+# thông số trong com.qti.eisv3.so. Ô đầu là biên ngang chung; các ô sau là biên dọc từng chế độ.
+# Số khung nhìn trước không đụng tới: node này chặn ở 30, mọi ống đã đủ 30.
+EIS = {"width": 0x18, "height_fhd30": 0x20, "height_4k30": 0x38, "blur_masking": 0x330, "blur_min_strength": 0x338}
+
+
+def steady(t, lens):
+    """Biên ngang chỉ 20% nên lắc ngang mạnh là hết chỗ bù; chế độ siêu chống rung dùng 35%.
+    Ống chính và 5x còn tự giảm lực còn 60% khi thiếu sáng, các ống khác thì không giảm."""
+    done = 0
+    for name, _, o, size in t.sym.values():
+        if name != "eis12_sw":
+            continue
+        if size != 55816:
+            raise SystemExit(f"{t.path}: bảng chống rung lạ")
+
+        def raise_to(key, value):
+            old, = t.floats(o + EIS[key], 1)
+            if not .1 <= old <= 1:
+                raise SystemExit(f"{t.path}: {key} = {old} lạ")
+            struct.pack_into("<f", t.d, o + EIS[key], max(old, value))
+        if lens not in ("ultra_wide", "front"):   # hai ống này cần khung hình rộng
+            raise_to("width", .26)
+        # Cảm biến 4:3 quay 16:9 thừa sẵn chiều cao. 4K đã dùng chỗ thừa đó, 1080p thì chưa.
+        raise_to("height_fhd30", min(t.floats(o + EIS["height_4k30"], 1)[0], .4))
+        if struct.unpack_from("<I", t.d, o + EIS["blur_masking"])[0]:
+            raise_to("blur_min_strength", .8)
+        done += 1
+    return done
+
+
+def main(folder):
+    lenses = {"ov48c_wide": "main", "imx350_ultra_wide": "ultra_wide", "s5k2l7_tele2x": "tele2x",
+              "imx586_tele5x": "tele5x", "s5k3t2": "front"}
+    files = sorted(glob.glob(f"{folder}/com.qti.tuned.cas_*.bin"))
+    if len(files) != len(lenses):
+        raise SystemExit(f"cần {len(lenses)} tệp thông số ống kính, thấy {len(files)}")
+    for path in files:
+        lens = next((v for k, v in lenses.items() if path.endswith(k + ".bin")), None)
+        if not lens:
+            raise SystemExit(f"ống kính lạ: {path}")
+        t = Tuning(path)
+        size = len(t.d)
+        c, s, e = colour(t), sharpen(t), steady(t, lens)
+        if not c or not e or len(t.d) != size:
+            raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e})")
+        with open(path + ".new", "wb") as f:
+            f.write(t.d)
+        os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
+        os.replace(path + ".new", path)
+        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
