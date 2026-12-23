@@ -7,7 +7,6 @@
 
 #include <MNN/Interpreter.hpp>
 #include <android/log.h>
-#include <dlfcn.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,6 +21,7 @@
 #include <vector>
 
 #include "depth_golden.h"
+#include "skin_net.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "CasBokeh", __VA_ARGS__)
 
@@ -151,16 +151,6 @@ void prepare() {
     changed.notify_all();
 }
 
-// Mặt nạ người 256x256 từ NPU (mạng tách nền đã chuyển sang V66).
-bool person(const uint8_t *rgb, uint8_t *prob) {
-    using Fn = int (*)(const uint8_t *, uint8_t *);
-    static const Fn fn = [] {
-        void *h = dlopen("libcas_segment.so", RTLD_NOW);
-        return h ? (Fn)dlsym(h, "SegmentNpu") : nullptr;
-    }();
-    return fn && fn(rgb, prob);
-}
-
 float median(std::vector<float> &v) {
     std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
     return v[v.size() / 2];
@@ -195,7 +185,7 @@ void DepthPrepare() {
     if (state != NONE) return;
     state = LOADING;
     std::thread(prepare).detach();
-    std::thread([] { person(nullptr, nullptr); }).detach();   // NULL: chỉ chuẩn bị NPU
+    SkinPrepare();   // mạng này cũng tách người
 }
 
 bool DepthRefine(uint8_t *depth, int w, int h, const uint8_t *src, int rot, float tx, float ty) {
@@ -225,7 +215,7 @@ bool DepthRefine(uint8_t *depth, int w, int h, const uint8_t *src, int rot, floa
             for (int i = 0; i < 3; i++) rgb[k * 3 + i] = p[i];
             io.depth[k] = at(depth, w, h, u, v);
         }
-    bool human = person(rgb.data(), prob.data());
+    bool human = PersonMask(rgb.data(), prob.data());
     float sign = 1;   // giá trị lớn = gần
     if (human) {
         // Chỉ tin mặt nạ khi nó khớp với độ sâu đo được: mạng tách người nhận nhầm khi ảnh

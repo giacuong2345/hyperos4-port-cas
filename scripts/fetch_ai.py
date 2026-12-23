@@ -40,23 +40,27 @@ FILES = {
 }
 
 
-def blob(item):
-    first, (start, size) = item
+def get(url, start, size):
     for wait in (2, 4, 8, 16, 0):
         try:
-            req = urllib.request.Request(URL, headers={"Range": f"bytes={start}-{start + size - 1}"})
+            req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{start + size - 1}"})
             with urllib.request.urlopen(req, timeout=60) as r:
                 if r.status != 206:   # máy chủ gửi cả bản OTA thì bỏ
                     raise OSError(f"máy chủ trả {r.status} thay vì 206")
                 data = r.read()
             if len(data) == size:
-                return first, data if size == CHUNK else lzma.decompress(data)
+                return data if size == CHUNK else lzma.decompress(data)
             err = f"nhận {len(data)}/{size} byte"
         except (OSError, lzma.LZMAError) as e:
             err = e
         print(f"  tải lại plugin AI: {err}", file=sys.stderr)
         time.sleep(wait)
-    sys.exit(f"[LOI] fetch_ai: không tải được {URL}: {err}")
+    sys.exit(f"[LOI] fetch_ai: không tải được {url}: {err}")
+
+
+def blob(item):
+    first, (start, size) = item
+    return first, get(URL, start, size)
 
 
 def saved(path, sha):

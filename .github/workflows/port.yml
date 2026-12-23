@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.WORKDIR }}/nfc
-          key: nfc-${{ hashFiles('scripts/fetch_nfc.py', 'scripts/fetch_ai.py') }}
+          key: nfc-${{ hashFiles('scripts/fetch_nfc.py', 'scripts/fetch_ai.py', 'scripts/fetch_depth.py') }}
 
       - name: Tải kernel Streak
         if: inputs.kernel_run_id != 'none'

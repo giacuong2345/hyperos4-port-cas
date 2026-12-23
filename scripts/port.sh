@@ -72,6 +72,7 @@ python3 "$ROOT/scripts/fetch_nfc.py" "$NFC_APK"
 # plugin AI chạy GPU/CPU cho hiệu ứng chiều sâu và nhận chữ
 AI_DIR="${NFC_CACHE:-$WORK/dl}/ai"
 python3 "$ROOT/scripts/fetch_ai.py" "$AI_DIR"
+python3 "$ROOT/scripts/fetch_depth.py" "$AI_DIR/depth.dlc"
 
 # ------------------------------------------------- 2. lấy ảnh phân vùng (.img)
 # get_images <zip> <thư mục ra> <các phân vùng...>

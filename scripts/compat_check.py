@@ -238,6 +238,16 @@ def main():
             core = "lib/arm64-v8a/libSEGModel.so"
             if core in z.namelist() and b"libmiaimatting_v3_nova.so" not in z.read(core):
                 errors.append("AI: tách nền video vẫn dùng lõi của SM8750")
+    # bộ camera gọi qua thư viện mới: thiếu một trong hai, hoặc chưa điền mạng, là hỏng camera
+    engine, front = f"{vendor}/lib64/libmialgoengine.so", f"{vendor}/lib64/libmiphone_bokeh_xi15.so"
+    with open(engine, "rb") as f:
+        hooked = b"libmiphone_bokeh_xi15.so\0" in f.read()
+    if hooked != os.path.isfile(front):
+        errors.append("camera: libmialgoengine.so và libmiphone_bokeh_xi15.so không đi cùng nhau")
+    elif hooked:
+        with open(front, "rb") as f:
+            if b"MNNDEPTHSLOT0001" in f.read():
+                errors.append("camera: mạng độ sâu chưa có trọng số")
     if '"support_hdr_enhance">true' not in read(f"{tree}/product/etc/device_features/cas.xml"):
         errors.append("Thư viện ảnh mất tăng cường HDR")
     if len(glob.glob(f"{tree}/product/priv-app/*ExtraPhoto*")) != 1:

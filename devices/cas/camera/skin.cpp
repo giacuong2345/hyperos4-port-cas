@@ -252,11 +252,19 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     // chính ảnh; không đưa mọi tông da về cùng một màu.
     double yw = 0, ys0 = 0, bs0 = 0, rs0 = 0;
     for (size_t k = 0; k < N; k++) { yw += M[k]; ys0 += M[k] * yLow[k]; bs0 += M[k] * bLow[k]; rs0 += M[k] * rLow[k]; }
-    const float mean = (float)(ys0 / yw), glow = std::clamp((TARGET_Y - mean) * (.08f + .24f * level), 0.f, 8 + 18 * level);
+    const float mean = (float)(ys0 / yw);
+    // Ngược sáng: người tối hơn cảnh thì kéo da lên khoảng 155 như các máy chụp người tốt. Ảnh
+    // vốn tối đều (đêm, chủ ý) thì không đụng.
+    size_t light[256] = {}, over = 0;
+    for (float v : Y) light[std::clamp((int)v, 0, 255)]++;
+    int high = 255;
+    while (high > 0 && (over += light[high]) < N / 8) high--;
+    const float back = step((float)high - mean, 25, 70);
+    const float glow = std::clamp((155 - mean) * .6f, 0.f, 22.f) * back + std::clamp((TARGET_Y - mean) * .24f * level, 0.f, 18 * level);
     // Phần lớn việc chỉnh màu là dời cả mảng da như nhau, nhờ vậy má hồng và khối mặt còn nguyên.
     const float bGap = tone(TONE_B, mean + glow) - (float)(bs0 / yw), rGap = tone(TONE_R, mean + glow) - (float)(rs0 / yw);
     const float bAll = bGap < 0 ? bGap * .15f : bGap;  // da vốn trắng lạnh thì không kéo vàng
-    const float rAll = rGap < 0 ? rGap * .3f : bGap < 0 ? rGap * .35f : rGap;   // da vốn hồng thì để hồng
+    const float rAll = rGap < 0 ? rGap * .6f : bGap < 0 ? rGap * .15f : rGap;   // da ửng đỏ thì dịu bớt, không xoá hẳn
     Plane dY(N), dB(N), dR(N);
     for (size_t k = 0; k < N; k++) {
         // Nâng sáng theo tỉ lệ: lông mày, mắt, sợi tóc tối hơn da quanh nó thì nâng ít đi tương
@@ -277,7 +285,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         const float same = 1 - step(std::hypot(eb, er), 2, 11);
         const float out = yLow[k] + dY[k], tint = .2f, all = (.35f + .65f * same) * (.45f + .55f * lit) * .45f;
         dB[k] = m * (.55f * same * eb + tint * same * std::max(tone(TONE_B, out) - bLow[k], -2.f) + all * bAll);
-        dR[k] = m * (.55f * same * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 2.f : 12.f) + all * rAll);
+        dR[k] = m * (.55f * same * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 1.f : 12.f) + all * rAll);
         M[k] = m;
     }
     // Ghi ra cỡ đầy đủ. Texture = phần chênh giữa điểm ảnh và nền 3x3 điểm thu nhỏ quanh nó.

@@ -469,6 +469,18 @@ def camera():
     shutil.copymode(apk, apk + ".tmp")
     os.replace(apk + ".tmp", apk)
     log("camera: vá hàm dựng StreamConfigurationMap cho Android 17")
+    # Độ sâu và da của ảnh chụp: thư viện mới đứng trước bộ xoá phông gốc, bản gốc vẫn còn
+    # nguyên bên dưới để dự phòng. Nhãn và quyền lấy theo thư viện cùng chỗ.
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "devices/cas/camera")
+    lib = "vendor/lib64/libmiphone_bokeh_xi15.so"
+    subprocess.run([sys.executable, "-B", f"{src}/make_depth.py", f"{AI}/depth.dlc",
+                    f"{src}/prebuilt/{os.path.basename(lib)}", f"{AI}/{os.path.basename(lib)}"], check=True)
+    copy_new(f"{AI}/{os.path.basename(lib)}", B, lib, "same_process_hal_file")
+    engine = f"{V}/lib64/libmialgoengine.so"
+    subprocess.run([sys.executable, "-B", f"{src}/patch_engine.py", engine, engine + ".new"], check=True)
+    shutil.copymode(engine, engine + ".new")
+    os.replace(engine + ".new", engine)
+    log("camera: độ sâu chân dung dùng mạng Xiaomi 15 trên GPU, da xử lý theo mạng tách da")
 
 
 def vibrator():

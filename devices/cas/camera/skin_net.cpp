@@ -55,7 +55,36 @@ int from(int turn, int x, int y) {
         default: return y * SIDE + x;
     }
 }
+
+// Đang giữ khoá và ready(). in: RGB 0..1; prob: điểm thô của 6 lớp, lớp 0 là nền.
+bool infer(std::vector<float> &in, std::vector<float> &prob) {
+    Tensor *ti = net->getSessionInput(run, nullptr), *to = net->getSessionOutput(run, nullptr);
+    if (!ti || !to || ti->elementSize() < PIX * 3 || to->elementSize() < PIX * KIND) return false;
+    std::unique_ptr<Tensor> hi(Tensor::create<float>({1, SIDE, SIDE, 3}, in.data(), Tensor::TENSORFLOW));
+    std::unique_ptr<Tensor> ho(Tensor::create<float>({1, SIDE, SIDE, KIND}, prob.data(), Tensor::TENSORFLOW));
+    return ti->copyFromHostTensor(hi.get()) && net->runSession(run) == NO_ERROR && to->copyToHostTensor(ho.get());
+}
 }  // namespace
+
+bool PersonMask(const uint8_t *rgb, uint8_t *out) {
+    std::lock_guard<std::mutex> g(lock);
+    if (!ready()) return false;
+    std::vector<float> in(PIX * 3), prob(PIX * KIND);
+    for (int y = 0; y < SIDE; y++)
+        for (int x = 0; x < SIDE; x++)
+            for (int c = 0; c < 3; c++) {
+                const uint8_t *p = rgb + (y * 2 * SIDE * 2 + x * 2) * 3 + c;
+                in[(y * SIDE + x) * 3 + c] = (p[0] + p[3] + p[SIDE * 6] + p[SIDE * 6 + 3]) / 1020.f;
+            }
+    if (!infer(in, prob)) return false;
+    for (int k = 0; k < PIX; k++) {
+        const float *p = &prob[k * KIND], top = *std::max_element(p, p + KIND);
+        float all = 0;
+        for (int c = 0; c < KIND; c++) all += std::exp(p[c] - top);
+        out[k] = (uint8_t)std::lround(255 * (1 - std::exp(p[0] - top) / all));
+    }
+    return true;
+}
 
 void SkinPrepare() {
     std::thread([] {
@@ -90,16 +119,12 @@ int SkinMask(const uint8_t *yp, int ys, const uint8_t *uv, int uvs, int w, int h
         }
     // Máy cầm dọc thì ảnh trong bộ nhớ nằm ngang, mạng lại chỉ quen người đứng thẳng: thử cả
     // bốn chiều, lấy chiều thấy rõ da mặt nhất.
-    Tensor *ti = net->getSessionInput(run, nullptr), *to = net->getSessionOutput(run, nullptr);
-    if (!ti || !to || ti->elementSize() < PIX * 3 || to->elementSize() < PIX * KIND) return false;
     int best = -1;
     double score = 0, face = 0;
     for (int turn = 0; turn < 4; turn++) {
         for (int y = 0; y < SIDE; y++)
             for (int x = 0; x < SIDE; x++) std::copy_n(&rgb[from(turn, x, y) * 3], 3, &in[(y * SIDE + x) * 3]);
-        std::unique_ptr<Tensor> hi(Tensor::create<float>({1, SIDE, SIDE, 3}, in.data(), Tensor::TENSORFLOW));
-        std::unique_ptr<Tensor> ho(Tensor::create<float>({1, SIDE, SIDE, KIND}, prob.data(), Tensor::TENSORFLOW));
-        if (!ti->copyFromHostTensor(hi.get()) || net->runSession(run) != NO_ERROR || !to->copyToHostTensor(ho.get())) return false;
+        if (!infer(in, prob)) return false;
         double sum = 0, seen = 0;
         for (int k = 0; k < PIX; k++) {
             float *p = &prob[k * KIND], top = *std::max_element(p, p + KIND), all = 0;
