@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chỉnh màu, độ nét và chống rung của video trong bảng thông số camera của ROM gốc.
+"""Chỉnh màu, độ nét, chống rung và tốc độ màn trập của video trong bảng thông số camera của ROM gốc.
 
 Các bảng này do chip ảnh (ISP) và bộ chống rung đọc, nên không thêm việc cho CPU/GPU.
 Mỗi chế độ có bảng riêng: ảnh chụp dùng bảng khác, ở đây chỉ sửa bảng của khung ngắm và video.
@@ -167,7 +167,8 @@ def sharpen(t):
 # Thứ tự các ô lấy từ mã của com.qti.node.eisv3.so (chỗ chọn biên theo độ phân giải và fps) và tên
 # thông số trong com.qti.eisv3.so. Ô đầu là biên ngang chung; các ô sau là biên dọc từng chế độ.
 # Số khung nhìn trước không đụng tới: node này chặn ở 30, mọi ống đã đủ 30.
-EIS = {"width": 0x18, "height_fhd30": 0x20, "height_4k30": 0x38, "blur_masking": 0x330, "blur_min_strength": 0x338}
+EIS = {"width": 0x18, "height_fhd30": 0x20, "height_4k30": 0x38, "blur_masking": 0x330, "blur_min_strength": 0x338,
+       "pan_min": 0x358, "pan_max": 0x360}
 
 
 def steady(t, lens):
@@ -191,8 +192,60 @@ def steady(t, lens):
         raise_to("height_fhd30", min(t.floats(o + EIS["height_4k30"], 1)[0], .4))
         if struct.unpack_from("<I", t.d, o + EIS["blur_masking"])[0]:
             raise_to("blur_min_strength", .8)
+            # Lia máy nhanh hơn ngưỡng này (rad/giây) thì lực trở lại đủ. Hai ngưỡng vốn trùng nhau
+            # nên lực nhảy bậc lúc bắt đầu và kết thúc lia; tách ra để chuyển dần.
+            for key, value in (("pan_min", .05), ("pan_max", .25)):
+                old, = t.floats(o + EIS[key], 1)
+                if not .05 <= old <= .25:
+                    raise SystemExit(f"{t.path}: {key} = {old} lạ")
+                struct.pack_into("<f", t.d, o + EIS[key], value)
         done += 1
     return done
+
+
+# Mức khuếch đại tối đa trong lúc còn giữ màn trập 10 ms, rồi 20 ms.
+SHUTTER = {"main": (32, 96), "ultra_wide": (32, 64), "tele2x": (32, 0), "tele5x": (32, 0), "front": (4, 12)}
+
+
+def shutter(t, lens):
+    """Lia máy hoặc đi bộ mà nhoè là do màn trập mở lâu. Thiếu sáng thì tăng khuếch đại trước, mở
+    màn trập sau. Mốc cuối giữ nguyên nên chỗ rất tối vẫn sáng như cũ; 10 ms khớp đèn 50 Hz."""
+    done = set()
+    for name, mode, o, size in list(t.sym.values()):
+        if name != "Arbitration" or t.usecase(mode) != 2:
+            continue
+        tables = [k for (n, k) in (struct.unpack_from("<2Q", t.d, p) for p in range(o, o + size - 15, 8))
+                  if 0 < n < 30 and t.sym.get(k, ("",))[0] == "expTables"]
+        for table in tables:
+            _, _, o2, size2 = t.sym[table]
+            for p in range(o2, o2 + size2 - 15, 8):
+                n, k = struct.unpack_from("<2Q", t.d, p)
+                if not 2 < n < 30 or k in done or t.sym.get(k, ("",))[0] != "expKneeEntries":
+                    continue
+                done.add(k)
+                _, _, c, bytes_ = t.sym[k]
+                if bytes_ != n * 32:
+                    raise SystemExit(f"{t.path}: bảng phơi sáng lạ")
+                # mỗi mốc: khuếch đại, màn trập (ns), kiểu tăng, chỉ số = log1.03(tích so với mốc đầu)
+                rows = [[t.floats(c + 32 * i, 1)[0], struct.unpack_from("<Q", t.d, c + 32 * i + 8)[0],
+                         t.floats(c + 32 * i + 24, 1)[0]] for i in range(n)]
+
+                def index(r):
+                    return math.log(r[0] * r[1] / (rows[0][0] * rows[0][1])) / math.log(1.03)
+                if any(abs(index(r) - r[2]) > .2 for r in rows):
+                    raise SystemExit(f"{t.path}: bảng phơi sáng lạ")
+                for time, gain in zip((10_000_000, 20_000_000), SHUTTER[lens]):
+                    at = [i for i in range(1, n - 1) if rows[i][1] == time]
+                    if at:
+                        rows[at[-1]][0] = max(rows[at[-1]][0], float(gain))
+                if any(a[0] > b[0] or index(a) >= index(b) for a, b in zip(rows, rows[1:])):
+                    raise SystemExit(f"{t.path}: bảng phơi sáng không tăng dần")
+                for i, r in enumerate(rows):
+                    if abs(index(r) - r[2]) < .2:
+                        continue
+                    struct.pack_into("<f", t.d, c + 32 * i, r[0])
+                    struct.pack_into("<f", t.d, c + 32 * i + 24, index(r))
+    return len(done)
 
 
 def main(folder):
@@ -207,14 +260,14 @@ def main(folder):
             raise SystemExit(f"ống kính lạ: {path}")
         t = Tuning(path)
         size = len(t.d)
-        c, s, e = colour(t), sharpen(t), steady(t, lens)
-        if not c or not e or len(t.d) != size:
-            raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e})")
+        c, s, e, x = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
+        if not c or not e or not x or len(t.d) != size:
+            raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x})")
         with open(path + ".new", "wb") as f:
             f.write(t.d)
         os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
         os.replace(path + ".new", path)
-        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung")
+        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng")
 
 
 if __name__ == "__main__":
