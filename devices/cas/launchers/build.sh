@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build lại hai launcher trong prebuilt/.
+# Build lại các launcher và thư viện trong prebuilt/.
 # NDK=<android-ndk-r27c> VNDK=<lib64 của APEX com.android.vndk.v30> VENDOR=<vendor/lib64 của cas> bash build.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -19,3 +19,6 @@ mkdir -p prebuilt
 "${cc[@]}" c2_service.cpp -o prebuilt/c2_service \
   "$VNDK"/{libhidlbase,libbinder,libutils,android.hardware.media.c2@1.0,libc++}.so \
   "$VENDOR"/{libqcodec2_core,libcodec2_hidl@1.0,libavservices_minijail}.so -llog
+"$P/bin/aarch64-linux-android30-clang" -O2 -fPIC -shared -fvisibility=hidden -fstack-protector-strong \
+  -Wall -Wextra -Werror -Wl,-soname,libhardware_legacy.so -Wl,-z,max-page-size=16384 -Wl,-z,defs -Wl,-s \
+  wakelock.c -o prebuilt/libhardware_legacy.so -llog

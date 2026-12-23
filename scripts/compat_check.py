@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 
 def prop(path, key):
@@ -142,6 +143,19 @@ def main():
     if not m or not os.path.isfile(f"{system}/{m.group(1)}"):
         errors.append(f"dịch vụ media trỏ vào file không tồn tại ({m.group(1) if m else rc}): "
                       "không phát và không quay được video")
+
+    # Android 17 không còn HIDL ISystemSuspend mà bản VNDK 30 của thư viện này cần
+    lib = f"{vendor}/lib64/libhardware_legacy.so"
+    if not os.path.isfile(lib) or b"/sys/power/wake_lock" not in open(lib, "rb").read():
+        errors.append("vendor không giữ được khoá chống ngủ: modem và âm thanh có thể ngủ giữa chừng")
+
+    # modem của cas chỉ có HIDL; ims.apk chỉ biết AIDL thì không có VoLTE
+    apk = f"{tree}/system_ext/priv-app/ims/ims.apk"
+    if "vendor.qti.hardware.radio.ims" in read(f"{vendor}/etc/vintf/manifest.xml"):
+        with zipfile.ZipFile(apk) as z:
+            if not any(b"vendor.qti.hardware.radio.ims@1." in z.read(n)
+                       for n in z.namelist() if n.endswith(".dex")):
+                errors.append("ims.apk không nói chuyện được với modem HIDL của vendor: mất VoLTE")
 
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")

@@ -5,12 +5,14 @@ legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã b
 Cây có dạng <cây>/<phân vùng>/... và <cây>/config/<phân vùng>_{fs_config,file_contexts}.
 Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để không ra ROM sửa dở.
 """
+import filecmp
 import hashlib
 import os
 import re
 import shutil
 import struct
 import sys
+import time
 import zipfile
 import zlib
 
@@ -515,6 +517,66 @@ def codecs():
     log(f"khai {len(done)} bộ mã hoá/giải mã phần cứng cho Codec2")
 
 
+def wakelock():
+    """Android 17 bỏ dịch vụ HIDL giữ máy thức; xem launchers/wakelock.c."""
+    copy_new(f"{LAUNCHERS}/libhardware_legacy.so", B, "vendor/lib64/libhardware_legacy.so",
+             "vendor_file")
+    if not filecmp.cmp(f"{LAUNCHERS}/libhardware_legacy.so",
+                       f"{V}/lib64/libhardware_legacy.so", shallow=False):
+        die("vendor đã có sẵn libhardware_legacy.so khác")
+    log("modem, âm thanh, mạng: giữ khoá chống ngủ trực tiếp qua kernel")
+
+    # system_suspend đọc thống kê từng nguồn đánh thức nhưng nhãn của ROM gốc không phủ các
+    # nút này, nên thống kê pin thiếu và log bị chặn liên tục. Chỉ đổi nhãn đúng các nút đó.
+    cil = f"{V}/etc/selinux/vendor_sepolicy.cil"
+    s = read(cil)
+    paths = [x for x in read(f"{POLICY}/../wakeup_paths.txt").splitlines()
+             if x and not x.startswith("#") and f"(genfscon sysfs {x} " not in s
+             and f'(genfscon sysfs "{x}" ' not in s]
+    append(cil, "\n" + "".join(
+        f'(genfscon sysfs "{x}" (u object_r sysfs_wakeup ((s0) (s0))))\n' for x in paths))
+    log(f"nhãn cho {len(paths)} nguồn đánh thức")
+
+
+def atfwd():
+    # thư viện của Android 17 gọi gettid khi ghi log; thiếu dòng này dịch vụ chết mỗi 5 giây
+    p = f"{V}/etc/seccomp_policy/atfwd@2.0.policy"
+    if not re.search(r"^gettid:", read(p), re.M):
+        append(p, "\ngettid: 1\n")
+    log("atfwd: cho phép gettid")
+
+
+def ims():
+    """ims.apk của HyperOS 4 chỉ còn AIDL, modem của cas chỉ có HIDL: mất VoLTE."""
+    d = "system_ext/priv-app/ims"
+    if b"vendor.qti.hardware.radio.ims@1." not in b"".join(
+            zipfile.ZipFile(f"{B}/{d}/ims.apk").read(n)
+            for n in zipfile.ZipFile(f"{B}/{d}/ims.apk").namelist() if n.endswith(".dex")):
+        die("ims.apk của ROM gốc không có HIDL")
+
+    def cert(root, rel):
+        with zipfile.ZipFile(f"{root}/{rel}") as z:
+            n = [x for x in z.namelist() if re.fullmatch(r"META-INF/[^/]+\.(RSA|EC|DSA)", x)]
+            return z.read(n[0]) if n else die(f"{rel} không có chữ ký v1")
+
+    # chứng thư nằm nguyên trong khối PKCS7; khác khoá thì app mất quyền hệ thống
+    def x509(blob):
+        i = blob.index(b"\x30\x82", 40)
+        return blob[i:i + 4 + int.from_bytes(blob[i + 2:i + 4], "big")]
+
+    if x509(cert(B, f"{d}/ims.apk")) != x509(cert(T, f"{d}/ims.apk")):
+        die("ims.apk của hai ROM khác khoá ký")
+    shutil.rmtree(f"{T}/{d}")
+    for part in ("fs_config", "file_contexts"):  # copy_new khai lại bên dưới
+        p = f"{T}/config/system_ext_{part}"
+        write(p, "".join(x for x in read(p).splitlines(True)
+                         if not re.match(rf"/?{d}/(?:ims\\?\.apk|oat|lib/arm64/)", x)))
+    copy_new(f"{B}/{d}/ims.apk", T, f"{d}/ims.apk", "system_file")
+    for lib in ("libimscamera_jni.so", "libimsmedia_jni.so"):
+        copy_new(f"{B}/system_ext/lib64/{lib}", T, f"{d}/lib/arm64/{lib}", "system_file")
+    log("VoLTE: dùng ims.apk của ROM gốc")
+
+
 def framework():
     # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
     # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
@@ -540,6 +602,18 @@ def framework():
                      required=False)
     log(f"hạ mức sáng tối thiểu trong {n} cấu hình màn hình")
 
+    # loc_sys_service chỉ nói chuyện với GPS kiểu AIDL; trên cas nó chờ mãi, mỗi giây một lần
+    if "ro.gps.loc_sys_service.skip=" not in read(f"{T}/system_ext/etc/init/loc_sys_service.rc"):
+        die("loc_sys_service.rc đã đổi cách tắt")
+    append(prop, "ro.gps.loc_sys_service.skip=true\n")
+
+    # Android nhớ khai báo của app theo fingerprint các phân vùng. Mọi file trong ROM cùng
+    # ngày 2009, nên khi flash đè mà mã không đổi, app đã thay vẫn chạy bằng khai báo cũ.
+    build = os.environ.get("GITHUB_RUN_ID") or str(int(time.time()))
+    sub(f"{T}/system_ext/etc/build.prop",
+        r"^(ro\.system_ext\.build\.fingerprint=[^:\n]+:[^:\n]+):(user/)", rf"\1.{build}:\2")
+    log(f"mã bản dựng: {build}")
+
 
 sepolicy()
 vndk()
@@ -553,4 +627,7 @@ camera()
 vibrator()
 vulkan()
 codecs()
+wakelock()
+atfwd()
+ims()
 framework()
