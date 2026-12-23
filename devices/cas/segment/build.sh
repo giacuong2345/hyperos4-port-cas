@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 : "${NDK:?}"
 bin=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 flags=(-O2 -fPIC -shared -fvisibility=hidden -fstack-protector-strong -Wall -Wextra -Werror
-  -Wno-unused-parameter -Wl,-z,max-page-size=16384 -Wl,-z,defs -Wl,-s)
+  -Wno-unused-parameter '-Wl,-z,max-page-size=16384' '-Wl,-z,defs' '-Wl,-s')
 mkdir -p prebuilt
 "$bin/aarch64-linux-android30-clang" "${flags[@]}" -Wl,-soname,libmace_wrapper.so \
   mace_npu.c -o prebuilt/libmace_wrapper.so -llog -lm
