@@ -11,6 +11,8 @@ namespace std { inline namespace __1 {
 void __libcpp_verbose_abort(const char*, ...) { abort(); }
 } }
 
+#include "vpp_filter.h"
+
 extern "C" int __android_log_print(int, const char*, const char*, ...);
 
 class C2ComponentStore;
@@ -52,6 +54,7 @@ int main() {
         __android_log_print(6, TAG, "Cannot create Codec2's IComponentStore default service.");
         return 1;
     }
+    impl = wrapWithVpp(impl);
     storeCtor(mem, impl);
     // RefBase là lớp cơ sở ảo: độ lệch nằm ở vtable[-3].
     const long off = (*reinterpret_cast<long**>(mem))[-3];

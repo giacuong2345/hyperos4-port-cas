@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build lại các launcher và thư viện trong prebuilt/.
-# NDK=<android-ndk-r27c> VNDK=<lib64 của APEX com.android.vndk.v30> VENDOR=<vendor/lib64 của cas> bash build.sh
+# NDK=<android-ndk-r27c> VNDK=<lib64 của APEX com.android.vndk.v30> VENDOR=<vendor/lib64 của cas>
+# C2=<frameworks/av/media/codec2 của AOSP android-11.0.0_r48> bash build.sh
 set -euo pipefail
 cd "$(dirname "$0")"
-: "${NDK:?}" "${VNDK:?}" "${VENDOR:?}"
+: "${NDK:?}" "${VNDK:?}" "${VENDOR:?}" "${C2:?}"
 P="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 # libc++ của nền tảng Android dùng namespace std::__1, không phải __ndk1
@@ -16,9 +17,9 @@ cc=("$P/bin/aarch64-linux-android30-clang++" -O2 -fPIE -pie -std=c++17 -fno-rtti
 mkdir -p prebuilt
 "${cc[@]}" audio_service.cpp -o prebuilt/audio_service \
   "$VNDK"/{libhidlbase,libbinder,libcutils,libc++}.so -llog
-"${cc[@]}" c2_service.cpp -o prebuilt/c2_service \
-  "$VNDK"/{libhidlbase,libbinder,libutils,android.hardware.media.c2@1.0,libc++}.so \
-  "$VENDOR"/{libqcodec2_core,libcodec2_hidl@1.0,libavservices_minijail}.so -llog
+"${cc[@]}" -I include -I "$C2/core/include" -I "$C2/vndk/include" c2_service.cpp vpp_filter.cpp -o prebuilt/c2_service \
+  "$VNDK"/{libhidlbase,libbinder,libcutils,libutils,android.hardware.media.c2@1.0,libc++}.so \
+  "$VENDOR"/{libqcodec2_core,libcodec2_hidl@1.0,libcodec2_vndk,libavservices_minijail}.so -llog
 "$P/bin/aarch64-linux-android30-clang" -O2 -fPIC -shared -fvisibility=hidden -fstack-protector-strong \
   -Wall -Wextra -Werror -Wl,-soname,libhardware_legacy.so -Wl,-z,max-page-size=16384 -Wl,-z,defs -Wl,-s \
   wakelock.c -o prebuilt/libhardware_legacy.so -llog
