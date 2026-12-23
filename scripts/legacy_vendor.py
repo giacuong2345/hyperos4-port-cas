@@ -574,8 +574,10 @@ def vulkan():
         0xF9010141,                     # str  x1, [x10, #0x200]    (render pass hiện tại)
         branch(cave + 16, at + 4))
     d[at:at + 4] = struct.pack("<I", branch(at, cave))
-    with open(lib, "r+b") as f:
+    with open(lib + ".tmp", "wb") as f:   # không ghi đè tại chỗ, xem write()
         f.write(d)
+    shutil.copymode(lib, lib + ".tmp")
+    os.replace(lib + ".tmp", lib)
     log("vá driver Vulkan: framebuffer không còn giữ render pass đã huỷ")
 
 
