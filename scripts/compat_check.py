@@ -226,14 +226,22 @@ def main():
             errors.append(f"AI: {name} thiếu cấu hình cha {c['parent']}")
         if re.search(r"qnn|mtk|xring|_8\d50", read(f"{ai}/config/{name}")):
             errors.append(f"AI: {name} dành cho NPU của máy khác")
-    for api in ("segment", "ocr"):
+    for api in ("segment", "ocr", "video_segment"):
         if len(apis.get(api, [])) != 1:
             errors.append(f"AI: cần đúng một cấu hình {api}, thấy {apis.get(api)}")
-    for path in glob.glob(f"{ai}/plugin/segment_v3_gpu/*/*.taiyi"):
+    for path in glob.glob(f"{ai}/plugin/segment_v3_gpu/*/*.taiyi") + \
+            glob.glob(f"{ai}/plugin/video_segment_qcom/*/*.taiyi"):
         with zipfile.ZipFile(path) as z:
             lib = "lib/arm64-v8a/libmace_%s.so"
             if lib % "gpu" not in z.namelist() or b"MV66\1\0\0\0" not in z.read(lib % "wrapper"):
                 errors.append("AI: plugin tách nền thiếu mô hình NPU hoặc thư viện GPU dự phòng")
+            core = "lib/arm64-v8a/libSEGModel.so"
+            if core in z.namelist() and b"libmiaimatting_v3_nova.so" not in z.read(core):
+                errors.append("AI: tách nền video vẫn dùng lõi của SM8750")
+    if '"support_hdr_enhance">true' not in read(f"{tree}/product/etc/device_features/cas.xml"):
+        errors.append("Thư viện ảnh mất tăng cường HDR")
+    if len(glob.glob(f"{tree}/product/priv-app/*ExtraPhoto*")) != 1:
+        errors.append("cần đúng một app xoá phông com.miui.extraphoto")
 
     if bpf_ok != "1":
         warnings.append("kernel 4.19 không báo phiên bản mới cho netbpfload: mạng sẽ hỏng")

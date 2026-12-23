@@ -477,3 +477,29 @@ EXPORT U MaceRun(U h, U b, U c, U d, U e, U f, U g, U i) {
     Fn fn = real("MaceRun");
     return fn ? fn(h, b, c, d, e, f, g, i) : (U)-1;
 }
+
+// ---------------------------------------------------------------- cho lõi video (seg_video.cpp)
+// Vào: RGB 512x512. Ra: xác suất chủ thể 256x256, 0..255. Trả 0 nếu NPU không dùng được.
+// Gọi với NULL để chỉ chuẩn bị NPU.
+EXPORT int SegmentNpu(const uint8_t *rgb, uint8_t *prob) {
+    if (!npu())
+        return 0;
+    if (!rgb)
+        return 1;
+    Job *j = calloc(1, sizeof(Job));
+    if (j) {
+        memcpy(j->rgb, rgb, sizeof(j->rgb));
+        if (guarded(j, job_run, 5)) {
+            uint8_t table[256];
+            for (int q = 0; q < 256; q++)
+                table[q] = (uint8_t)(255 / (1 + expf(-(q - out_zero) * out_scale)) + 0.5f);
+            for (int k = 0; k < CELLS; k++)
+                prob[k] = table[j->logits[k]];
+            job_free(j);
+            return 1;
+        }
+    }
+    state = BROKEN;
+    LOG("NPU lỗi giữa video, chuyển sang GPU");
+    return 0;
+}

@@ -696,6 +696,30 @@ def face():
     log("mở khoá khuôn mặt: dùng app của ROM gốc")
 
 
+def photo():
+    """Chỉnh sửa ảnh: đổi nét và độ mờ của ảnh chân dung sau khi chụp, tăng cường HDR."""
+    # App của HyperOS 4 không còn nhận ra cas; bản của ROM gốc có đủ ba bộ xoá phông mà
+    # camera của cas ghi vào ảnh. Cùng tên gói và cùng cách gọi từ Thư viện.
+    old, new = "product/priv-app/MiuiExtraPhoto", "product/priv-app/ExtraPhotoGlobal"
+    apk = f"{new}/ExtraPhotoGlobal.apk"
+    same_key(f"{B}/{apk}", f"{T}/{old}/MiuiExtraPhoto.apk")
+    if not dex_has(f"{B}/{apk}", b"refocus_support"):
+        die("app xoá phông của ROM gốc không còn cách gọi mà Thư viện dùng")
+    drop(T, old)
+    add_meta(T, new, "system_file", "0755")
+    copy_new(f"{B}/{apk}", T, apk, "system_file")
+    log("xoá phông ảnh chân dung: dùng app của ROM gốc")
+
+    # Thư viện của HyperOS 4 chỉ bật các mục này khi máy khai có. Bảng dựng sẵn của nó đã có
+    # máy SM8250 khác (pipa) cho HDR.
+    names = ("support_hdr_enhance", "gallery_support_print", "gallery_support_time_burst_video")
+    p = f"{T}/product/etc/device_features/cas.xml"
+    if any(f'"{n}"' in read(p) for n in names):
+        die("cas.xml đã khai tính năng Thư viện, xem lại photo()")
+    sub(p, r"^</features>", "".join(f'    <bool name="{n}">true</bool>\n' for n in names) + "</features>")
+    log("Thư viện: bật tăng cường HDR, in ảnh, video hẹn giờ")
+
+
 def props():
     """Bỏ thông số riêng của Xiaomi 15, xem devices/cas/props.txt."""
     n = 0
@@ -793,6 +817,10 @@ def ai():
     """Hiệu ứng chiều sâu và nhận chữ: mô hình của Xiaomi 15 chỉ chạy trên NPU của SM8750."""
     d = "mi_ext/product/ai/taiyi"
     npu = []
+    with tempfile.NamedTemporaryFile(delete=False) as f:
+        video = f.name   # phần Java và trình phát còn dùng, xem make_video.py
+    shutil.copyfile(f"{T}/{d}/plugin/video_segment_qcom/5/"
+                    "plugin-video_segment-video_segment_qcom-1.taiyi", video)
     for name in sorted(os.listdir(f"{T}/{d}/config")):
         c = json.loads(read(f"{T}/{d}/config/{name}"))
         if "qnn" in f"{name} {c.get('parent')}":
@@ -801,7 +829,7 @@ def ai():
             for kind, x in [("plugin", c["plugin"])] + [("model", m) for m in c.get("models", [])]:
                 if os.path.isdir(f"{T}/{d}/{kind}/{x['id']}"):
                     drop(T, f"{d}/{kind}/{x['id']}")
-    if not {"segment", "ocr"} <= set(npu):
+    if not {"segment", "ocr", "video_segment"} <= set(npu):
         die(f"ROM nguồn đổi cách khai mô hình AI, xem lại ai(): {npu}")
     plugin = "com.xiaomi.taiyi.plugin"
     for name, cfg in (
@@ -809,6 +837,10 @@ def ai():
                          "models": [{"id": "segment_model_gpu", "version": 1, "required": True}],
                          "plugin": {"id": "segment_v3_gpu", "version": 4,
                                     "entry": f"{plugin}.segment.SegmentPlugin"}}),
+        ("video_segment_v66", {"parent": "framework_compat", "api": "video_segment", "version": 8,
+                               "models": [{"id": "segment_model_gpu", "version": 1, "required": True}],
+                               "plugin": {"id": "video_segment_qcom", "version": 6,
+                                          "entry": f"{plugin}.videosegment.VideoSegmentPlugin"}}),
         ("ocr", {"api": "ocr", "version": 5,
                  "plugin": {"id": "ocr", "version": 1, "entry": f"{plugin}.ocr.OcrPlugin"}})):
         cfg = {"name": name, **cfg, "isLLM": False, "disabled": False, "type": 0}
@@ -817,11 +849,16 @@ def ai():
         copy_new(f"{AI}/{name}.json", T, f"{d}/config/{name}.json", "system_file")
     # cùng plugin của Xiaomi, thêm đường chạy trên NPU V66 của SM8250; lỗi thì về GPU
     src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                       "devices/cas/segment/make_model.py")
-    subprocess.run([sys.executable, "-B", src, f"{AI}/plugin-segment-segment_v3_gpu-3.taiyi",
+                       "devices/cas/segment")
+    subprocess.run([sys.executable, "-B", f"{src}/make_model.py", f"{AI}/plugin-segment-segment_v3_gpu-3.taiyi",
                     f"{AI}/segment_model_gpu-1.taiyi.model",
                     f"{AI}/plugin-segment-segment_v3_gpu-4.taiyi"], check=True)
+    subprocess.run([sys.executable, "-B", f"{src}/make_video.py", video,
+                    f"{AI}/plugin-segment-segment_v3_gpu-4.taiyi",
+                    f"{AI}/plugin-video_segment-video_segment_qcom-6.taiyi"], check=True)
+    os.unlink(video)
     for rel in ("plugin/segment_v3_gpu/4/plugin-segment-segment_v3_gpu-4.taiyi",
+                "plugin/video_segment_qcom/6/plugin-video_segment-video_segment_qcom-6.taiyi",
                 "model/segment_model_gpu/1/segment_model_gpu-1.taiyi.model",
                 "plugin/ocr/1/plugin-ocr-ocr-1.taiyi"):
         for up in (2, 1):
@@ -830,7 +867,7 @@ def ai():
     app = "product/priv-app/AIService"
     patch_aiservice(f"{T}/{app}/AIService.apk")
     drop(T, f"{app}/oat")   # mã dịch sẵn của dex cũ
-    log(f"AI: bỏ mô hình NPU SM8750 ({', '.join(npu)}), tách nền chạy NPU V66 (dự phòng GPU), nhận chữ chạy CPU")
+    log(f"AI: bỏ mô hình NPU SM8750 ({', '.join(npu)}), tách nền ảnh và video chạy NPU V66 (dự phòng GPU), nhận chữ chạy CPU")
 
 
 def framework():
@@ -893,6 +930,7 @@ atfwd()
 ims()
 nfc()
 face()
+photo()
 props()
 boot()
 ai()
