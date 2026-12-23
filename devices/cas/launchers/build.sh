@@ -22,3 +22,6 @@ mkdir -p prebuilt
 "$P/bin/aarch64-linux-android30-clang" -O2 -fPIC -shared -fvisibility=hidden -fstack-protector-strong \
   -Wall -Wextra -Werror -Wl,-soname,libhardware_legacy.so -Wl,-z,max-page-size=16384 -Wl,-z,defs -Wl,-s \
   wakelock.c -o prebuilt/libhardware_legacy.so -llog
+"$P/bin/armv7a-linux-androideabi30-clang" -O2 -fPIC -shared -fvisibility=hidden -Wall -Wextra -Werror \
+  -Wl,-soname,libbinder_ndk.so -Wl,--version-script,binder_ndk32.map -Wl,-z,defs -Wl,-s \
+  binder_ndk32.c -o prebuilt/libbinder_ndk32.so

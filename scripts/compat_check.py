@@ -33,6 +33,27 @@ def read(path):
         return ""
 
 
+def bundled_32bit(vendor, path):
+    """Dịch vụ 32-bit mang theo bộ nạp riêng trong vendor/lib. Trả về thứ còn thiếu, None nếu không."""
+    with open(path, "rb") as f:
+        if b"/vendor/lib/linker\0" not in f.read():
+            return None
+    missing, seen, todo = [], {"ld-android.so"}, [path]
+    if not os.path.isfile(f"{vendor}/lib/linker"):
+        missing.append("linker")
+    while todo:
+        out = subprocess.run(["readelf", "-d", todo.pop()], capture_output=True, text=True).stdout
+        for lib in re.findall(r"\(NEEDED\).*\[(.+)\]", out):
+            if lib in seen:
+                continue
+            seen.add(lib)
+            if os.path.isfile(f"{vendor}/lib/{lib}"):
+                todo.append(f"{vendor}/lib/{lib}")
+            else:
+                missing.append(lib)
+    return missing
+
+
 def services_32bit(vendor):
     out = []
     for sub in ("bin", "bin/hw"):
@@ -41,8 +62,13 @@ def services_32bit(vendor):
             p = os.path.join(d, name)
             if os.path.isfile(p) and not os.path.islink(p):
                 with open(p, "rb") as f:
-                    if f.read(5) == b"\x7fELF\x01":
-                        out.append(name)
+                    if f.read(5) != b"\x7fELF\x01":
+                        continue
+                missing = bundled_32bit(vendor, p)
+                if missing is None:
+                    out.append(name)
+                elif missing:
+                    out.append(f"{name} (thiếu {', '.join(missing)})")
     return out
 
 

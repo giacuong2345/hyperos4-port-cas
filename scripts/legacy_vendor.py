@@ -11,7 +11,9 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 import zlib
@@ -30,15 +32,22 @@ DROP = {
                            "etc/vintf/manifest/android.hardware.cas@1.2-service.xml"],
     "OMX (Android 17 đã bỏ, codecs() khai lại qua Codec2)": ["bin/hw/android.hardware.media.omx@1.0-service",
                            "etc/init/android.hardware.media.omx@1.0-service.rc"],
-    "chiếu màn hình Miracast": ["bin/wifidisplayhalservice",
-                           "etc/init/com.qualcomm.qti.wifidisplayhal@1.0-service.rc"],
     "SIM ảo Xiaomi": ["bin/vsimd", "etc/init/vendor.xiaomi.hardware.vsimapp@1.0-service.rc",
                       "etc/vintf/manifest/manifest_vendor.xiaomi.hardware.vsimapp.xml"],
     "antdtx": ["bin/antdtx", "etc/init/vendor.xiaomi.hardware.antdtx@1.0-service.rc",
                "etc/vintf/manifest/manifest_vendor.xiaomi.hardware.antdtx.xml"],
     "tự kiểm tra boringssl 32-bit": ["bin/boringssl_self_test32", "bin/mm-vidc-omx-test"],
 }
-DROP_HALS = ("android.hardware.media.omx", "vendor.qti.hardware.wifidisplaysession")
+DROP_HALS = ("android.hardware.media.omx",)
+
+# Miracast chỉ có bản 32-bit và mã nguồn đóng. HyperOS 4 không còn thư viện 32-bit nào,
+# nên giữ dịch vụ này kèm đúng bộ thư viện nó cần, xem miracast().
+WFD = "bin/wifidisplayhalservice"
+WFD_RC = "etc/init/com.qualcomm.qti.wifidisplayhal@1.0-service.rc"
+WFD_EXTRA = ("lib/hw/android.hardware.graphics.mapper@3.0-impl-qti-display.so",
+             "lib/hw/android.hardware.graphics.mapper@4.0-impl-qti-display.so")
+keep32 = set()       # thư viện 32-bit của vendor phải giữ
+runtime32 = {}       # tên -> đường dẫn nguồn, lấy từ ROM gốc
 
 
 def log(msg):
@@ -81,13 +90,13 @@ def add_meta(tree, rel, label, mode="0644", owner="0 0"):
            "/" + rel.replace(".", "\\.") + f" {LABEL % label}\n")
 
 
-def copy_new(src, tree, rel, label):
+def copy_new(src, tree, rel, label, mode="0644"):
     dst = f"{tree}/{rel}"
     if os.path.lexists(dst):
         return
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(src, dst)
-    add_meta(tree, rel, label)
+    add_meta(tree, rel, label, mode)
 
 
 def sepolicy():
@@ -185,6 +194,75 @@ def vintf():
     log(f"khai báo VINTF: SELinux {ver}, schedulerservice không bắt buộc")
 
 
+def needed(path):
+    out = subprocess.run(["readelf", "-d", path], check=True, capture_output=True, text=True).stdout
+    return re.findall(r"\(NEEDED\).*\[(.+)\]", out)
+
+
+def miracast_libs(tmp):
+    """Tìm đủ bộ thư viện 32-bit cho dịch vụ Miracast. Gọi trước only64()."""
+    src = [f"{V}/lib"]
+    for name, part in (("com.android.vndk.v30", "system_ext"), ("com.android.runtime", "system/system")):
+        apex = f"{B}/{part}/apex/{name}.apex"
+        img, out = f"{tmp}/{name}.img", f"{tmp}/{name}"
+        os.makedirs(out)
+        with zipfile.ZipFile(apex) as z, z.open("apex_payload.img") as i, open(img, "wb") as o:
+            shutil.copyfileobj(i, o)
+        subprocess.run(["debugfs", "-R", f"rdump /lib {out}", img], check=True, capture_output=True)
+        if name.endswith("runtime"):
+            subprocess.run(["debugfs", "-R", f"dump /bin/linker {out}/linker", img], check=True,
+                           capture_output=True)
+            runtime32["linker"] = f"{out}/linker"
+            src.append(f"{out}/lib/bionic")
+        else:
+            src.append(f"{out}/lib")
+        os.remove(img)
+    src.append(f"{B}/system/system/lib")
+    runtime32["libbinder_ndk.so"] = f"{LAUNCHERS}/libbinder_ndk32.so"
+
+    extra = [f"{V}/{x}" for x in WFD_EXTRA if os.path.isfile(f"{V}/{x}")]
+    keep32.update(os.path.basename(x) for x in extra)
+    todo, seen = [f"{V}/{WFD}"] + extra, {"ld-android.so", "libbinder_ndk.so"}
+    while todo:
+        for lib in needed(todo.pop()):
+            if lib in seen:
+                continue
+            seen.add(lib)
+            p = next((f"{d}/{lib}" for d in src if os.path.isfile(f"{d}/{lib}")), None)
+            if not p:
+                die(f"Miracast: ROM gốc thiếu thư viện 32-bit {lib}")
+            if p.startswith(f"{V}/lib/"):
+                keep32.add(lib)
+            else:
+                runtime32[lib] = p
+            todo.append(p)
+
+
+def miracast():
+    # Bộ nạp 32-bit nằm trong vendor vì /system/bin/linker không còn; hai đường dẫn dài bằng nhau
+    p = f"{V}/{WFD}"
+    with open(p, "rb") as f:
+        elf = f.read()
+    old, new = b"/system/bin/linker\0", b"/vendor/lib/linker\0"
+    if elf[:5] != b"\x7fELF\x01" or elf.count(old) != 1:
+        die("Miracast: không đọc được bộ nạp của dịch vụ")
+    with open(p + ".tmp", "wb") as f:
+        f.write(elf.replace(old, new))
+    shutil.copymode(p, p + ".tmp")
+    os.replace(p + ".tmp", p)
+    for lib, path in sorted(runtime32.items()):
+        copy_new(path, B, f"vendor/lib/{lib}", "vendor_file", "0755" if lib == "linker" else "0644")
+
+    # Chỉ chạy khi đang chiếu, cùng lúc với wfdservice của hệ thống; bình thường không tốn RAM hay pin
+    sub(f"{V}/{WFD_RC}", r"^(service wifidisplayhalservice .*)$", r"\1\n  disabled")
+    rc = f"{T}/system_ext/etc/init/wfdservice.rc"
+    for verb, state in (("start", "enable"), ("stop", "disable")):
+        sub(rc, rf"^(    {verb} wfdservice64)$", rf"\1\n    {verb} wifidisplayhalservice")
+    size = sum(os.path.getsize(f"{V}/lib/{x}") for x in runtime32)
+    log(f"Miracast: giữ {len(keep32)} thư viện vendor, thêm {len(runtime32)} thư viện nền "
+        f"32-bit ({size >> 20} MiB)")
+
+
 def only64():
     for svc, binary in (("android.hardware.audio.service", "audio_service"),
                         ("vendor.qti.media.c2@1.0-service", "c2_service")):
@@ -235,6 +313,8 @@ def only64():
                 with open(p, "rb") as f:
                     if f.read(5) != b"\x7fELF\x01":
                         continue
+                if name in keep32:
+                    continue
                 freed += os.path.getsize(p)
                 os.remove(p)
     log(f"xoá thư viện 32-bit không còn dùng: {freed >> 20} MiB")
@@ -618,7 +698,10 @@ def framework():
 sepolicy()
 vndk()
 vintf()
-only64()
+with tempfile.TemporaryDirectory() as tmp:
+    miracast_libs(tmp)
+    only64()
+    miracast()
 ueventd()
 storage_key()
 bootlog()

@@ -1,0 +1,2 @@
+LIBBINDER_NDK { global: AParcel_*; };
+LIBCXX_COMPAT { global: _ZNSt3__122__libcpp_verbose_abortEPKcz; local: *; };
