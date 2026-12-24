@@ -186,8 +186,9 @@ if [ -n "${KERNEL_ZIP:-}" ]; then
     rm -f "$WORK/flash/dtbo.img"; cp "$dtbo" "$WORK/flash/dtbo.img"; truncate -s "$osz" "$WORK/flash/dtbo.img"
   fi
   KERNEL_VER="$(strings "$img" | grep -m1 -oE 'Linux version [0-9][^ ]*' | cut -d' ' -f3 || true)"
-  # kernel báo phiên bản mới hơn cho riêng netbpfload/bpfloader/netd (kernel/sys.c)
-  if [ "$(strings "$img" | grep -c 'fake uname: ')" -gt 0 ]; then KERNEL_BPF_OK=1; fi
+  # kernel báo phiên bản 5.10 cho riêng netbpfload/bpfloader/netd (kernel/sys.c).
+  # Bản cũ báo 5.15: mô-đun mạng Google Play tải về nạp không được, máy khởi động lại mãi.
+  if [ "$(strings "$img" | grep -cE 'fake uname: |^5\.10\.[0-9]+$')" -ge 2 ]; then KERNEL_BPF_OK=1; fi
   log "  kernel: ${KERNEL_VER:-?}"
   # phiên bản KernelSU, SUSFS, NoMount... do build_kernel.sh của Streak ghi
   if [ -f "$K/ak/streak_versions.txt" ]; then

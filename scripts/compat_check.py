@@ -256,8 +256,8 @@ def main():
         errors.append("cần đúng một app xoá phông com.miui.extraphoto")
 
     if bpf_ok != "1":
-        errors.append("kernel không báo phiên bản mới cho netbpfload: mất hết mạng. "
-                      "Dùng kernel Streak có 'fake uname' (kernel_run_id)")
+        errors.append("kernel không báo phiên bản 5.10 cho netbpfload: mất hết mạng, hoặc máy khởi động "
+                      "lại mãi khi Google Play cập nhật mô-đun mạng. Dùng kernel Streak từ d7d4dfabf (kernel_run_id)")
 
     if not errors:
         err = compile_policy(tree, vendor, ver)
