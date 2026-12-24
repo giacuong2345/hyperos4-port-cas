@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from pathlib import Path
 
 
 def prop(path, key):
@@ -182,7 +183,7 @@ def main():
 
     # Android 17 không còn HIDL ISystemSuspend mà bản VNDK 30 của thư viện này cần
     lib = f"{vendor}/lib64/libhardware_legacy.so"
-    if not os.path.isfile(lib) or b"/sys/power/wake_lock" not in open(lib, "rb").read():
+    if not os.path.isfile(lib) or b"/sys/power/wake_lock" not in Path(lib).read_bytes():
         errors.append("vendor không giữ được khoá chống ngủ: modem và âm thanh có thể ngủ giữa chừng")
 
     # modem của cas chỉ có HIDL; ims.apk chỉ biết AIDL thì không có VoLTE

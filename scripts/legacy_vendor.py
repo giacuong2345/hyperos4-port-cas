@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ghép system Android 17 (chỉ 64-bit) với vendor gốc Xiaomi đời cũ của cas.
 
-legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy> <NQNfcNci.apk>
+legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy> <NQNfcNci.apk> <thư mục AI>
 Cây có dạng <cây>/<phân vùng>/... và <cây>/config/<phân vùng>_{fs_config,file_contexts}.
 Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để không ra ROM sửa dở.
 """
@@ -278,7 +278,7 @@ def miracast():
     # Chỉ chạy khi đang chiếu, cùng lúc với wfdservice của hệ thống; bình thường không tốn RAM hay pin
     sub(f"{V}/{WFD_RC}", r"^(service wifidisplayhalservice .*)$", r"\1\n  disabled")
     rc = f"{T}/system_ext/etc/init/wfdservice.rc"
-    for verb, state in (("start", "enable"), ("stop", "disable")):
+    for verb in ("start", "stop"):
         sub(rc, rf"^(    {verb} wfdservice64)$", rf"\1\n    {verb} wifidisplayhalservice")
     size = sum(os.path.getsize(f"{V}/lib/{x}") for x in runtime32)
     log(f"Miracast: giữ {len(keep32)} thư viện vendor, thêm {len(runtime32)} thư viện nền "
@@ -605,7 +605,8 @@ def codecs():
     """Bảng codec của cas chỉ khai bộ giải mã phần cứng bằng tên OMX. Android 17 bỏ OMX
     nên cả bộ c2.qti.* bị ẩn ("not found in xml") và mọi video chạy bằng CPU. Khai
     lại chúng bằng tên Codec2, giữ thông số của Xiaomi; tên OMX cũ còn lại làm bí danh."""
-    blob = open(f"{V}/lib64/libqcodec2_v4l2codec.so", "rb").read()
+    with open(f"{V}/lib64/libqcodec2_v4l2codec.so", "rb") as f:
+        blob = f.read()
     have = {m.decode() for m in re.findall(rb"\0(c2\.qti\.[a-z0-9.]+)(?=\0)", blob)}
     path = f"{V}/etc/media_codecs_c2.xml"
     s = read(path)

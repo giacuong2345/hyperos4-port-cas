@@ -10,7 +10,7 @@ on:
         description: 'OTA HyperOS 4 của máy nguồn (zip có payload.bin)'
         required: true
       kernel_run_id:
-        description: 'ID lần build kernel Streak (repo android_kernel_xiaomi_hyperos3). Để trống = bản build thành công mới nhất; "none" = giữ kernel của ROM gốc'
+        description: 'ID lần build kernel Streak (repo android_kernel_xiaomi_hyperos3). Để trống = bản mới nhất cho cas; "none" = giữ kernel của ROM gốc'
         required: false
         default: ''
       super_size:
@@ -90,12 +90,23 @@ jobs:
           RUN_ID: ${{ inputs.kernel_run_id }}
         run: |
           KR=giacuong2345/android_kernel_xiaomi_hyperos3
+          # chỉ nhận bản cho cas + HyperOS còn tải được; bản build cho máy khác không lọt vào
           if [ -z "$RUN_ID" ]; then
-            RUN_ID=$(gh api "repos/$KR/actions/workflows/build.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id')
+            RUN_ID=$(gh api "repos/$KR/actions/artifacts?per_page=100" --jq \
+              '[.artifacts[] | select(.expired | not) | select(.name | test("^Streak-cas-(miui|both)-KSU-v"))][0].workflow_run.id // empty')
+            [ -n "$RUN_ID" ] || { echo "::error::không còn bản build kernel Streak nào cho cas (miui): chạy lại Build Kernel ở repo $KR"; exit 1; }
           fi
-          echo "kernel run: https://github.com/$KR/actions/runs/$RUN_ID"
+          read -r SHA BRANCH DATE <<< "$(gh api "repos/$KR/actions/runs/$RUN_ID" --jq '"\(.head_sha) \(.head_branch) \(.created_at)"')"
+          echo "kernel: https://github.com/$KR/actions/runs/$RUN_ID ($BRANCH ${SHA:0:9}, $DATE)"
+          # workflow này không tự build kernel: báo khi mã nguồn đã đi trước bản đang dùng
+          NEW=$(gh api "repos/$KR/compare/$SHA...$BRANCH" --jq .ahead_by 2>/dev/null || true)
+          if [ "${NEW:-0}" -gt 0 ] 2>/dev/null; then
+            echo "::warning::Kernel Streak cũ hơn mã nguồn $NEW commit. Muốn bản mới: chạy Build Kernel trên nhánh $BRANCH rồi chạy lại."
+          elif [ "$(date -d "$DATE" +%s)" -lt "$(date -d '14 days ago' +%s)" ]; then
+            echo "::warning::Kernel Streak build từ $DATE. KernelSU, NoMount... được lấy lúc build kernel; chạy lại Build Kernel để cập nhật."
+          fi
           mkdir -p "$RUNNER_TEMP/k" && gh run download "$RUN_ID" -R "$KR" -D "$RUNNER_TEMP/k"
-          z=$(find "$RUNNER_TEMP/k" -iname '*_cas_*anykernel3*.zip' | head -1)
+          z=$(find "$RUNNER_TEMP/k" -iname 'Streak_MIUI_cas_*anykernel3*.zip' | head -1)
           [ -n "$z" ] || { echo "không thấy zip AnyKernel3 trong artifact"; find "$RUNNER_TEMP/k"; exit 1; }
           echo "KERNEL_ZIP=$z" >> "$GITHUB_ENV"
 

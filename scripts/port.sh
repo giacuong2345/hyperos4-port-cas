@@ -165,7 +165,8 @@ if [ -n "${KERNEL_ZIP:-}" ]; then
   fetch "$KERNEL_ZIP" "$WORK/dl/kernel.zip"
   K="$WORK/kernel"; mkdir -p "$K/ak" "$K/boot"
   unzip -q -o "$WORK/dl/kernel.zip" -d "$K/ak"
-  img="$(find "$K/ak/kernels" -name Image -type f | head -1)"
+  img="$(find "$K/ak/kernels" -path '*/miui/Image' -type f | head -1)"
+  [ -n "$img" ] || img="$(find "$K/ak/kernels" -name Image -type f | head -1)"
   dtb="$(dirname "$img")/dtb"; dtbo="$(dirname "$img")/dtbo.img"
   [ -f "$img" ] || die "gói kernel không có kernels/*/Image"
   ( cd "$K/boot" && magiskboot unpack -h "$WORK/flash/boot.img" >/dev/null 2>&1 ) || die "magiskboot không mở được boot.img"
@@ -186,6 +187,11 @@ if [ -n "${KERNEL_ZIP:-}" ]; then
   # kernel báo phiên bản mới hơn cho riêng netbpfload/bpfloader/netd (kernel/sys.c)
   if [ "$(strings "$img" | grep -c 'fake uname: ')" -gt 0 ]; then KERNEL_BPF_OK=1; fi
   log "  kernel: ${KERNEL_VER:-?}"
+  # phiên bản KernelSU, SUSFS, NoMount... do build_kernel.sh của Streak ghi
+  if [ -f "$K/ak/streak_versions.txt" ]; then
+    sed 's/^/    /' "$K/ak/streak_versions.txt"
+    KERNEL_PARTS="$(sed 's/^/streak_/' "$K/ak/streak_versions.txt")"
+  fi
   rm -rf "$K" "$WORK/dl/kernel.zip"
 fi
 
@@ -393,7 +399,7 @@ echo '#dummy' > "$PKG/META-INF/com/google/android/updater-script"
 rm -f "$SRC/image_specs.h"
 
 cp "$ROOT/recovery/NOTICE.txt" "$PKG/NOTICE.txt"
-{ echo "rom=$NAME"; echo "donor=$DONOR"; echo "version=$VER"; echo "kernel=${KERNEL_VER:-ROM gốc}";
+{ echo "rom=$NAME"; echo "donor=$DONOR"; echo "version=$VER"; echo "kernel=${KERNEL_VER:-ROM gốc}"; [ -z "${KERNEL_PARTS:-}" ] || echo "$KERNEL_PARTS";
   echo "super_size=$SUPER_SIZE"; echo "vndk=${VNDK:-none}"; echo "mi_ext=$([ "$MI_EXT_SEPARATE" = 1 ] && echo partition || echo merged)"; } > "$PKG/port_info.txt"
 
 mkdir -p "$OUT"
