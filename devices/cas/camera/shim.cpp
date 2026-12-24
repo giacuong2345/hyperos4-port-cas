@@ -202,7 +202,7 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     const bool crFirst = out->format == 0x11;
     std::vector<float> ai(2 * 256 * 256);
     const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data());
-    float white = 0, skin = 0, noise = 0;
+    float white = 0, skin = 0, noise = 0, soft = 0;
     if (known && enabled("persist.camera.cas.skin")) {   // không có người thì không đoán da theo màu
         const float level = std::clamp(smooth, 0, 100) / 100.f;
         white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1);
@@ -212,8 +212,8 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     bool gpu = false;
     if (enabled("persist.camera.cas.enhance"))
         noise = EnhancePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, known ? ai.data() : nullptr,
-                            enabled("persist.camera.cas.gpu"), &gpu);
-    LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, %.0f + %.0f ms (%s)", out->w, out->h,
-        natural ? "mặc định" : "làm đẹp", known, smooth, white, skin * 100, noise, t2 - t, now() - t2, gpu ? "GPU" : "CPU");
+                            enabled("persist.camera.cas.gpu"), &gpu, &soft);
+    LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, độ mềm %.2f, %.0f + %.0f ms (%s)", out->w, out->h,
+        natural ? "mặc định" : "làm đẹp", known, smooth, white, skin * 100, noise, soft, t2 - t, now() - t2, gpu ? "GPU" : "CPU");
     return rc;
 }

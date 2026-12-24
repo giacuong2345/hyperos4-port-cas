@@ -2,11 +2,13 @@
 // Màu và độ tương phản chỉnh theo hướng ảnh cảnh của Huawei Pura 80 Pro+ (đo so với Xiaomi 17 Pro
 // trên cùng một cảnh): trời xanh đậm, cây xanh bớt vàng, vùng tối có chi tiết thì sáng lên.
 // Mảng trơn giữ nguyên để không nổi nhiễu; mép đã rõ không bị viền sáng; da làm rất nhẹ.
+// Ảnh mềm cả khung (ống 2x, 5x lúc thiếu sáng hay lệch nét chút ít) được kéo nét ở tầm rộng hơn trước đó.
 #include "enhance.h"
 #include "enhance_gpu.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <thread>
 #include <vector>
 
@@ -91,6 +93,164 @@ struct Strip {
         }
     }
 };
+// Nhoè Gauss tách hai chiều, k[0..r] là nửa cửa sổ.
+void gauss(const Plane &a, Plane &out, int w, int h, float sigma) {
+    const int r = (int)std::ceil(sigma * 2.6f);
+    std::vector<float> k(r + 1);
+    float sum = 0;
+    for (int i = 0; i <= r; i++) sum += (k[i] = std::exp(-.5f * i * i / (sigma * sigma))) * (i ? 2 : 1);
+    for (float &x : k) x /= sum;
+    Plane t(a.size());
+    out.resize(a.size());
+    rows(h, [&](int from, int to) {
+        std::vector<float> l(w + 2 * r);
+        for (int y = from; y < to; y++) {
+            const float *s = &a[(size_t)y * w];
+            for (int i = 0; i < r; i++) { l[i] = s[0]; l[w + r + i] = s[w - 1]; }
+            std::copy_n(s, w, &l[r]);
+            float *d = &t[(size_t)y * w];
+            const float *c = &l[r];
+            for (int x = 0; x < w; x++) d[x] = k[0] * c[x];
+            for (int i = 1; i <= r; i++)
+                for (int x = 0; x < w; x++) d[x] += k[i] * (c[x - i] + c[x + i]);
+        }
+    });
+    rows(h, [&](int from, int to) {
+        for (int y = from; y < to; y++) {
+            float *d = &out[(size_t)y * w];
+            const float *c = &t[(size_t)y * w];
+            for (int x = 0; x < w; x++) d[x] = k[0] * c[x];
+            for (int i = 1; i <= r; i++) {
+                const float *u = &t[(size_t)std::max(y - i, 0) * w], *v = &t[(size_t)std::min(y + i, h - 1) * w];
+                for (int x = 0; x < w; x++) d[x] += k[i] * (u[x] + v[x]);
+            }
+        }
+    });
+}
+
+// Cực trị (lớn nhất hoặc nhỏ nhất) trong ô vuông 7x7.
+template <class F> void extreme(const Plane &a, Plane &out, int w, int h, F pick) {
+    Plane t(a.size());
+    out.resize(a.size());
+    rows(h, [&](int from, int to) {
+        for (int y = from; y < to; y++) {
+            const float *s = &a[(size_t)y * w];
+            float *d = &t[(size_t)y * w];
+            std::copy_n(s, w, d);
+            for (int i = 1; i <= 3; i++) {
+                for (int x = i; x < w; x++) d[x] = pick(d[x], s[x - i]);
+                for (int x = 0; x < w - i; x++) d[x] = pick(d[x], s[x + i]);
+            }
+        }
+    });
+    rows(h, [&](int from, int to) {
+        for (int y = from; y < to; y++) {
+            float *d = &out[(size_t)y * w];
+            std::copy_n(&t[(size_t)y * w], w, d);
+            for (int i = -3; i <= 3; i++) {
+                const float *s = &t[(size_t)std::clamp(y + i, 0, h - 1) * w];
+                for (int x = 0; x < w; x++) d[x] = pick(d[x], s[x]);
+            }
+        }
+    });
+}
+
+// Độ rộng (10% đến 90%) của các mép thẳng, rõ và đứng riêng; lấy phần tư nét nhất, để ảnh có chủ thể nét
+// trên nền mờ không bị coi là mềm. 0 nếu ảnh có quá ít mép để kết luận.
+float edges(const Plane &p, int w, int h) {
+    std::vector<float> found;
+    for (int turn = 0; turn < 2; turn++) {
+        const int n = turn ? h : w, lines = turn ? w : h;
+        const size_t along = turn ? w : 1, across = turn ? 1 : w;
+        std::vector<float> l(n);
+        for (int j = 8; j < lines - 8; j += 5) {
+            const float *s = &p[(size_t)j * across];
+            for (int x = 0; x < n; x++) l[x] = (s[x * along - across] + s[x * along] + s[x * along + across]) / 3;
+            for (int x = 20; x < n - 20; x++) {
+                const float g = std::fabs(l[x + 1] - l[x - 1]) / 2;
+                if (g < 5) continue;
+                bool top = true;
+                for (int i = -4; i <= 4 && top; i++) top = std::fabs(l[x + i + 1] - l[x + i - 1]) / 2 <= g;
+                const float *c = s + x * along;
+                if (!top || std::fabs(c[3 * across] - c[-3 * (ptrdiff_t)across]) / 6 > .12f * g) continue;
+                float m[2], range[2];
+                for (int side = 0; side < 2; side++) {
+                    const float *q = &l[side ? x + 10 : x - 16];
+                    const auto e = std::minmax_element(q, q + 7);
+                    range[side] = *e.second - *e.first;
+                    m[side] = 0;
+                    for (int i = 0; i < 7; i++) m[side] += q[i] / 7;
+                }
+                const float d = m[1] - m[0];
+                if (std::fabs(d) < 50 || std::max(range[0], range[1]) > .15f * std::fabs(d)) continue;
+                auto cross = [&](int dir, float level) {   // đi từ giữa mép ra tới mức level
+                    for (int i = 0; i < 16; i++) {
+                        const float a = (l[x + dir * i] - m[0]) / d, b = (l[x + dir * (i + 1)] - m[0]) / d;
+                        if ((b - level) * dir >= 0) return i + (std::fabs(b - a) > 1e-3f ? std::clamp((level - a) / (b - a), 0.f, 1.f) : 1.f);
+                    }
+                    return 16.f;
+                };
+                found.push_back(cross(1, .9f) + cross(-1, .1f));
+                x += 4;
+            }
+        }
+    }
+    if (found.size() < 80) return 0;
+    std::nth_element(found.begin(), found.begin() + found.size() / 4, found.end());
+    return found[found.size() / 4];
+}
+
+// Ảnh mềm thì làm nét ở tầm rộng gấp vài lần bước làm nét thường, trên bản nửa cỡ, không vượt quá
+// sáng tối có sẵn quanh đó. Trả về mức áp dụng, 0 là ảnh vốn đã nét và không bị đụng tới.
+float recover(uint8_t *yp, int ys, int w, int h, const float *skin) {
+    const int W = w / 2, H = h / 2;
+    const size_t N = (size_t)W * H;
+    Plane p(N);
+    rows(H, [&](int from, int to) {
+        for (int y = from; y < to; y++) {
+            const uint8_t *s = yp + (size_t)y * 2 * ys, *t = s + ys;
+            for (int x = 0; x < W; x++) p[(size_t)y * W + x] = (s[2 * x] + s[2 * x + 1] + t[2 * x] + t[2 * x + 1]) * .25f;
+        }
+    });
+    const float soft = step(edges(p, W, H), 1.9f, 3.4f);
+    if (soft < .02f) return 0;
+    Plane a, b, act(N), low, high;
+    gauss(p, a, W, H, 1.2f);
+    gauss(p, b, W, H, 3);
+    for (size_t k = 0; k < N; k++) act[k] = std::fabs(p[k] - b[k]);
+    gauss(act, act, W, H, 2.5f);
+    std::vector<float> order;   // nhiễu: mức chi tiết của các mảng trơn nhất
+    for (size_t k = 0; k < N; k += 37) if (p[k] > 12 && p[k] < 240) order.push_back(act[k]);
+    if (order.size() < 100) return 0;
+    std::nth_element(order.begin(), order.begin() + order.size() / 4, order.end());
+    const float noise = std::clamp(order[order.size() / 4], .2f, 4.f), lo = 2 * noise + .8f, hi = 5 * noise + 2.2f;
+    extreme(p, low, W, H, [](float x, float y) { return std::min(x, y); });
+    extreme(p, high, W, H, [](float x, float y) { return std::max(x, y); });
+    rows(H, [&](int from, int to) {
+        for (int y = from; y < to; y++)
+            for (int x = 0; x < W; x++) {
+                const size_t k = (size_t)y * W + x;
+                const float keep = skin ? 1 - .85f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f) : 1;
+                const float add = soft * step(act[k], lo, hi) * (1 - .35f * step(act[k], 12, 26)) * keep *
+                                  (1.3f * (p[k] - a[k]) + 1.4f * (a[k] - b[k]));
+                b[k] = std::clamp(p[k] + add, low[k] - 2.5f, high[k] + 2.5f) - p[k];
+            }
+    });
+    rows(H * 2, [&](int from, int to) {
+        for (int y = from; y < to; y++) {
+            const int j = std::clamp((y - 1) >> 1, 0, H - 2);
+            const float g = std::clamp((y - .5f) / 2 - j, 0.f, 1.f), *u = &b[(size_t)j * W], *v = u + W;
+            uint8_t *o = yp + (size_t)y * ys;
+            for (int x = 0; x < W * 2; x++) {
+                const int i = std::clamp((x - 1) >> 1, 0, W - 2);
+                const float f = std::clamp((x - .5f) / 2 - i, 0.f, 1.f);
+                const float d = (u[i] * (1 - f) + u[i + 1] * f) * (1 - g) + (v[i] * (1 - f) + v[i + 1] * f) * g;
+                o[x] = (uint8_t)std::clamp(o[x] + d + .5f, 0.f, 255.f);
+            }
+        }
+    });
+    return soft;
+}
 }  // namespace
 
 void EnhanceCpu(const EnhanceJob &job) {
@@ -160,9 +320,11 @@ void EnhanceCpu(const EnhanceJob &job) {
 }
 
 float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crFirst, const float *skin,
-                  bool gpuOn, bool *usedGpu) {
+                  bool gpuOn, bool *usedGpu, float *softness) {
     if (usedGpu) *usedGpu = false;
     if (!yp || !uv || w < 512 || h < 512 || ys < w || uvs < w) return 0;
+    const float soft = recover(yp, ys, w, h, skin);
+    if (softness) *softness = soft;
     // Bản thu nhỏ cho tương phản vùng: phần chênh so với nền đã giữ mép.
     const int q = std::max(2, std::max(w, h) / 800), W = w / q, H = h / q;
     const size_t N = (size_t)W * H;
