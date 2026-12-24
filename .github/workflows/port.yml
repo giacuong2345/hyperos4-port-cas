@@ -67,13 +67,13 @@ jobs:
           mkdir -p "$WORKDIR/cache"
 
       # vendor/odm/system_ext/product/boot... đã giải nén của ROM gốc (~vài GB).
-      # Đổi base_rom_url là tự tạo cache mới. Không băm port.sh: sửa script không
-      # làm ROM gốc thay đổi, chỉ khiến lưu lại vài GB y hệt.
-      - name: Cache ROM gốc
-        uses: actions/cache@v5
+      # Đổi base_rom_url là tự tạo cache mới. Chỉ lưu khi port.sh phải lấy lại từ ROM gốc
+      # (BASE_CACHE_MISS): mỗi bản hơn 4 GB, GitHub cho tổng cộng 10 GB.
+      - name: Lấy cache ROM gốc
+        uses: actions/cache/restore@v5
         with:
           path: ${{ env.WORKDIR }}/cache
-          key: base-${{ steps.basekey.outputs.k }}-${{ hashFiles('devices/cas/device.conf') }}
+          key: base-${{ steps.basekey.outputs.k }}-${{ github.run_id }}
           restore-keys: base-${{ steps.basekey.outputs.k }}-
 
       # app NFC và plugin AI lấy từ OTA của máy khác; giữ lại phòng khi Xiaomi gỡ các bản đó
@@ -119,6 +119,13 @@ jobs:
           export CACHE_DIR="$WORKDIR/cache" WORK="$WORKDIR/work" NFC_CACHE="$WORKDIR/nfc" OUT="$GITHUB_WORKSPACE/out"
           ( while sleep 120; do df -h --output=avail,target / /mnt | tail -2 | tr '\n' ' '; echo; done ) &
           bash scripts/port.sh
+
+      - name: Lưu cache ROM gốc
+        if: env.BASE_CACHE_MISS == '1'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.WORKDIR }}/cache
+          key: base-${{ steps.basekey.outputs.k }}-${{ github.run_id }}
 
       - name: Tải lên kết quả
         uses: actions/upload-artifact@v6

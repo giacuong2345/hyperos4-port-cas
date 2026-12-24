@@ -154,6 +154,8 @@ if [ -n "$BASE_CACHE" ]; then
   mkdir -p "$BASE_CACHE"
   cp -al "$WORK/base" "$BASE_CACHE/base"; cp -al "$WORK/flash" "$BASE_CACHE/flash"
   echo "${BASE_SUPER_SIZE:-}" > "$BASE_CACHE/super_size"; touch "$BASE_CACHE/.done"
+  # báo cho workflow biết có bản mới cần lưu
+  if [ -n "${BASE_CACHE_MISS:-}" ] && [ -n "${GITHUB_ENV:-}" ]; then echo "BASE_CACHE_MISS=1" >> "$GITHUB_ENV"; fi
 fi
 
 # ------------------------------------------- 2b. thay kernel Streak vào boot
