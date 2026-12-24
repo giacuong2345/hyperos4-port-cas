@@ -16,6 +16,7 @@
 #include <mutex>
 #include <vector>
 
+#include "blur.h"
 #include "depth.h"
 #include "enhance.h"
 #include "enhance_gpu.h"
@@ -27,9 +28,9 @@
 #define EXPORT __attribute__((visibility("default")))
 
 struct s_AlgoBokehImg { int w, h, stride, pad; uint8_t *data; int format, pad2; };   // 1 NV12, 2 NV21
-struct AlgoBokehRect { int v[5]; };
+struct AlgoBokehRect { int x, y, w, h, rot; };   // khung mặt; rot: góc xoay để ảnh đứng thẳng (JPEG_ORIENTATION)
 struct AlgoBokehPoint { int x, y; };
-struct AlgoBokehInterface { int v[8]; };
+struct AlgoBokehInterface { int af, aperture, v[6]; };   // aperture: thứ tự 0..24 từ f/1.0 tới f/16
 
 int MialgoEnCodeData(uint8_t *, int, char *, int);   // libmiphone_bokeh_gpf.so
 int MialgoDeCodeData(uint8_t *, int, char *, int);
@@ -61,10 +62,19 @@ struct Shot {
     std::vector<uint8_t> rgb;
 } shot;
 
+// Độ sâu của ảnh đang xử lý, giữ tới lúc xoá phông.
+struct Depth {
+    void *owner = nullptr;
+    int w = 0, h = 0, rot = 0, aperture = 0;
+    float x = .5f, y = .5f;
+    bool human = false;
+    std::vector<uint8_t> depth, person;
+} deep;
+
 // Ảnh chính thu về RGB 512x512: ảnh gốc bị giải phóng trước khi đo độ sâu.
-void keep(void *owner, const s_AlgoBokehImg *in, AlgoBokehPoint p, int rot) {
+void keep(void *owner, const s_AlgoBokehImg *in, AlgoBokehRect r, AlgoBokehPoint p, int aperture) {
     std::lock_guard<std::mutex> g(lock);
-    shot.owner = nullptr;
+    shot.owner = deep.owner = nullptr;
     if (!in || !in->data || in->w < 512 || in->h < 512 || in->stride < in->w || (in->format != 1 && in->format != 2)) return;
     const uint8_t *uv = in->data + (size_t)in->stride * in->h;
     const int cr = in->format == 1, S = 512;
@@ -84,7 +94,10 @@ void keep(void *owner, const s_AlgoBokehImg *in, AlgoBokehPoint p, int rot) {
             o[1] = (uint8_t)std::clamp(Y - .344f * B - .714f * R, 0.f, 255.f);
             o[2] = (uint8_t)std::clamp(Y + 1.772f * B, 0.f, 255.f);
         }
-    shot.rot = rot == 90 || rot == 180 || rot == 270 ? rot : 0;
+    shot.rot = r.rot == 90 || r.rot == 180 || r.rot == 270 ? r.rot : 0;
+    deep.aperture = aperture;
+    // Có mặt thì bộ camera đưa toạ độ điểm lấy nét chia đôi; lấy thẳng giữa khung mặt.
+    if (r.w > 0 && r.h > 0) p = {r.x + r.w / 2, r.y + r.h / 2};
     shot.x = p.x > 0 && p.x < in->w ? (float)p.x / in->w : .5f;
     shot.y = p.y > 0 && p.y < in->h ? (float)p.y / in->h : .5f;
     shot.owner = owner;
@@ -104,7 +117,7 @@ EXPORT int MIALGO_CaptureInitEachPic(void **h, s_AlgoBokehImg *in, s_AlgoBokehIm
     static const auto fn = original<int (*)(void **, s_AlgoBokehImg *, s_AlgoBokehImg *, AlgoBokehRect, AlgoBokehPoint,
                                             AlgoBokehInterface &, char *, char *)>(
         "_Z25MIALGO_CaptureInitEachPicPPvP14s_AlgoBokehImgS2_13AlgoBokehRect14AlgoBokehPointR18AlgoBokehInterfacePcS7_");
-    if (h && enabled("persist.camera.cas.depth")) keep(*h, in, p, s.v[1]);
+    if (h && enabled("persist.camera.cas.depth")) keep(*h, in, r, p, s.aperture);
     return fn ? fn(h, in, aux, r, p, s, a, b) : -1;
 }
 
@@ -134,11 +147,40 @@ EXPORT int MIALGO_CaptureGetDepthProc(void **h, uint8_t *blob, int size, s_AlgoB
         LOG("cỡ độ sâu lạ: %dx%d, %d byte", w, ht, n);
         return rc;
     }
-    if (!DepthRefine(&b[d + 0x14], w, ht, shot.rgb.data(), shot.rot, shot.x, shot.y)) return rc;
+    uint8_t *map = &b[d + 0x14];
+    deep.person.assign(n, 0);
+    const bool better = DepthRefine(map, w, ht, shot.rgb.data(), shot.rot, shot.x, shot.y, deep.person.data(), &deep.human);
+    deep.depth.assign(map, map + n);
+    deep.w = w; deep.h = ht; deep.rot = shot.rot; deep.x = shot.x; deep.y = shot.y;
+    deep.owner = *h;
+    if (!better) return rc;
     MialgoEnCodeData(b.data(), size, key, 32);
     MialgoDeCodeData(b.data(), 16, key, 32);
     std::copy(b.begin(), b.end(), blob);
     return rc;
+}
+
+EXPORT int MIALGO_CaptureBokehEffectProc(void **h, s_AlgoBokehImg *in, uint8_t *blob, int size, s_AlgoBokehImg *out,
+                                         s_AlgoBokehImg *a, s_AlgoBokehImg *b) {
+    static const auto fn = original<int (*)(void **, s_AlgoBokehImg *, uint8_t *, int, s_AlgoBokehImg *, s_AlgoBokehImg *,
+                                            s_AlgoBokehImg *)>("_Z29MIALGO_CaptureBokehEffectProcPPvP14s_AlgoBokehImgPhiS2_S2_S2_");
+    if (h && in && out && (in->format == 1 || in->format == 2) && enabled("persist.camera.cas.blur")) {
+        std::lock_guard<std::mutex> g(lock);
+        if (deep.owner && deep.owner == *h) {
+            deep.owner = nullptr;
+            const BlurImage i{in->w, in->h, in->stride, in->data, in->format == 2}, o{out->w, out->h, out->stride, out->data, out->format == 2};
+            if (BlurXi15(i, o, {deep.depth.data(), deep.human ? deep.person.data() : nullptr, deep.w, deep.h}, deep.rot, deep.aperture,
+                         deep.x, deep.y))
+                return 0;
+        }
+    }
+    return fn ? fn(h, in, blob, size, out, a, b) : -1;
+}
+
+EXPORT int MIALGO_CaptureDestoryWhenClose(void **h) {
+    static const auto fn = original<int (*)(void **)>("_Z30MIALGO_CaptureDestoryWhenClosePPv");
+    BlurClose();
+    return fn ? fn(h) : -1;
 }
 
 // ---------------------------------------------------------------- làm đẹp

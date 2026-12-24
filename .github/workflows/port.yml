@@ -45,7 +45,7 @@ jobs:
       - name: Cài gói hệ thống
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends aria2 zstd zip unzip file python3 binutils flex bison gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get install -yq --no-install-recommends aria2 zstd zip unzip file python3 binutils flex bison gcc-aarch64-linux-gnu libc6-dev-arm64-cross clang-18 lld-18 llvm-18
 
       - name: Cache công cụ Android
         id: tools
@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.WORKDIR }}/nfc
-          key: nfc-${{ hashFiles('scripts/fetch_nfc.py', 'scripts/fetch_ai.py', 'scripts/fetch_depth.py') }}
+          key: nfc-${{ hashFiles('scripts/fetch_nfc.py', 'scripts/fetch_ai.py', 'scripts/fetch_depth.py', 'devices/cas/camera/xi15/*', 'devices/cas/camera/prebuilt/xi15_rt.o') }}
 
       - name: Tải kernel Streak
         if: inputs.kernel_run_id != 'none'

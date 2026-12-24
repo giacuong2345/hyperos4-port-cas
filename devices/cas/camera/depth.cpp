@@ -164,6 +164,48 @@ template <class T> float at(const T *p, int w, int h, float x, float y) {   // x
     p += (size_t)j * w + i;
     return (p[0] * (1 - a) + p[1] * a) * (1 - b) + (p[w] * (1 - a) + p[w + 1] * a) * b;
 }
+
+// Lỗ thủng trong người: vùng nhỏ thuộc mặt nạ người mà độ sâu lại lệch hẳn, có mép dính vào phần người đã
+// đúng. Người thứ hai đứng xa hơn thì vùng lớn hoặc nằm rời, để nguyên. Trả số lỗ.
+constexpr int CELL = 128;
+int holes(const Input &io, float subject, float far, uint8_t *out) {
+    enum : uint8_t { AIR, BODY, OFF, SEEN };
+    std::vector<uint8_t> kind(CELL * CELL);
+    int body = 0, count = 0;
+    for (int y = 0; y < CELL; y++)
+        for (int x = 0; x < CELL; x++) {
+            float p = 0, d = 0;
+            for (int j = 0; j < 4; j++)
+                for (int i = 0; i < 4; i++) {
+                    const int k = (y * 4 + j) * SIDE + x * 4 + i;
+                    p += io.mask[k] / 16; d += std::fabs(io.out[k] - subject) / 16;
+                }
+            const uint8_t c = p < .6f ? AIR : d > far ? OFF : BODY;
+            kind[y * CELL + x] = c;
+            body += c != AIR;
+        }
+    std::vector<int> list;
+    for (int s = 0; s < CELL * CELL; s++) {
+        if (kind[s] != OFF) continue;
+        list.assign(1, s);
+        kind[s] = SEEN;
+        int good = 0, air = 0;
+        for (size_t i = 0; i < list.size(); i++) {
+            const int x = list[i] % CELL, y = list[i] / CELL;
+            const int near[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
+            for (auto &n : near) {
+                if (n[0] < 0 || n[1] < 0 || n[0] >= CELL || n[1] >= CELL) continue;
+                uint8_t &c = kind[n[1] * CELL + n[0]];
+                good += c == BODY; air += c == AIR;
+                if (c == OFF) { c = SEEN; list.push_back(n[1] * CELL + n[0]); }
+            }
+        }
+        if ((int)list.size() > body / 7 || good * 4 < air) continue;   // bàn tay giơ ra phần lớn giáp nền
+        for (int k : list) out[k] = 255;
+        count++;
+    }
+    return count;
+}
 }  // namespace
 
 void DepthPrepare() {
@@ -174,7 +216,8 @@ void DepthPrepare() {
     SkinPrepare();   // mạng này cũng tách người
 }
 
-bool DepthRefine(uint8_t *depth, int w, int h, const uint8_t *src, int rot, float tx, float ty) {
+bool DepthRefine(uint8_t *depth, int w, int h, const uint8_t *src, int rot, float tx, float ty, uint8_t *person, bool *isHuman) {
+    *isHuman = false;
     if (w < 64 || h < 64) return false;
     DepthPrepare();
     const double t0 = now();
@@ -258,14 +301,26 @@ bool DepthRefine(uint8_t *depth, int w, int h, const uint8_t *src, int rot, floa
     const bool focus = pick.size() > 50;
     const float subject = focus ? median(pick) : 0;
     const float band = 1.7f;   // 6,5% dải độ sâu: coi như cùng khoảng cách với chủ thể
+    std::vector<uint8_t> hole(CELL * CELL);
+    const int filled = focus && human ? holes(io, subject, 3 * band, hole.data()) : 0;
     if (focus)
         for (int k = 0; k < PIX; k++) {
             float d = io.out[k] - subject;
-            const float e = std::fabs(d);
+            const float e = std::fabs(d), p = io.mask[k];
             d *= .2f + .8f * step(e, band, 3 * band);
-            if (human && e < 5 * band) d *= 1 - .8f * step(io.mask[k], .5f, .9f);   // người luôn nét
+            if (human && e < 5 * band) d *= 1 - .8f * step(p, .5f, .9f);   // người luôn nét
+            if (filled) {
+                const float f = at(hole.data(), CELL, CELL, (k % SIDE + .5f) / SIDE, (k / SIDE + .5f) / SIDE) / 255;
+                d *= 1 - .9f * f * step(p, .4f, .7f);
+            }
             io.out[k] = subject + d;
         }
+    if (focus && human) {
+        // mặt nạ chủ thể: phần người cùng khoảng cách, nền đúng bằng 0
+        for (int k = 0; k < PIX; k++)
+            io.mask[k] = step(io.mask[k], .2f, .6f) * (1 - step(std::fabs(io.out[k] - subject), 1.5f * band, 4 * band));
+        *isHuman = true;
+    }
     // Ảnh đứng -> ảnh gốc: phép xoay ngược.
     const int back = (360 - rot) % 360;
     for (int y = 0; y < h; y++)
@@ -275,8 +330,9 @@ bool DepthRefine(uint8_t *depth, int w, int h, const uint8_t *src, int rot, floa
             float d = at(io.out.data(), SIDE, SIDE, u, v) - 6;
             if (sign < 0) d = 26 - d;
             depth[y * w + x] = (uint8_t)std::clamp(lo + d / gain + .5f, 0.f, 255.f);
+            if (*isHuman) person[y * w + x] = (uint8_t)(at(io.mask.data(), SIDE, SIDE, u, v) * 255 + .5f);
         }
-    LOG("sửa độ sâu %dx%d trên %s: %.0f ms, người %s, khớp số đo %.2f", w, h, net->gpu ? "GPU" : "CPU",
-        now() - t0, human ? "có" : "không", corr);
+    LOG("sửa độ sâu %dx%d trên %s: %.0f ms, xoay %d, người %s, lấp %d chỗ thủng, khớp số đo %.2f", w, h, net->gpu ? "GPU" : "CPU",
+        now() - t0, rot, human ? "có" : "không", filled, corr);
     return true;
 }

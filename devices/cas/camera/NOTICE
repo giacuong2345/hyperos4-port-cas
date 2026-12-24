@@ -3,3 +3,5 @@ skin_seg.mnn: chuyển từ selfie_multiclass_256x256 của MediaPipe
 bản quyền The MediaPipe Authors, giấy phép Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). Thay đổi: đổi sang định dạng MNN, trọng số 8 bit.
 prebuilt/libmiphone_bokeh_xi15.so chứa MNN 3.2.0 (Alibaba, Apache License 2.0).
+xi15/: chỉ có công cụ dịch và phần thay hệ điều hành của DSP, tự viết. Thư viện xoá phông, tệp thông số và mã dịch từ
+thư viện DSP là của Xiaomi, lấy từ OTA chính thức lúc port, không nằm trong repo.

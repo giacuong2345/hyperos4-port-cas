@@ -33,7 +33,7 @@ log()  { printf '\n\033[1;36m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*"; }
 die()  { printf '\033[1;31m[LOI]\033[0m %s\n' "$*" >&2; exit 1; }
 need() { for t in "$@"; do command -v "$t" >/dev/null || die "thiếu công cụ: $t"; done; }
 
-need secilc payload-dumper-go extract.erofs mkfs.erofs lpmake lpunpack simg2img img2simg unzip zip python3 aarch64-linux-gnu-gcc
+need secilc payload-dumper-go extract.erofs mkfs.erofs lpmake lpunpack simg2img img2simg unzip zip python3 aarch64-linux-gnu-gcc clang-18 ld.lld-18 llvm-objdump-18
 
 rm -rf "$WORK"; mkdir -p "$WORK"/{dl,base,port,tree,img} "$OUT"
 
@@ -75,6 +75,9 @@ python3 "$ROOT/scripts/fetch_nfc.py" "$NFC_APK"
 AI_DIR="${NFC_CACHE:-$WORK/dl}/ai"
 python3 "$ROOT/scripts/fetch_ai.py" "$AI_DIR"
 python3 "$ROOT/scripts/fetch_depth.py" "$AI_DIR/depth.dlc"
+# bộ xoá phông ảnh của Xiaomi 15, lấy từ odm của ROM nguồn (bản port không dùng odm này)
+XI15_DIR="${NFC_CACHE:-$WORK/dl}/xi15"; XI15_ODM=""
+[ -f "$XI15_DIR/libcas_dsp.so" ] || XI15_ODM=odm
 
 # ------------------------------------------------- 2. lấy ảnh phân vùng (.img)
 # get_images <zip> <thư mục ra> <các phân vùng...>
@@ -111,8 +114,19 @@ get_images() {
   done
 }
 log "2/7 Lấy phân vùng: nguồn ($PORT_PARTITIONS), gốc ($BASE_PARTITIONS $BASE_EXTRA)"
-get_images "$WORK/dl/port.zip" "$WORK/port" $PORT_PARTITIONS
+# shellcheck disable=SC2086
+get_images "$WORK/dl/port.zip" "$WORK/port" $PORT_PARTITIONS $XI15_ODM
 rm -f "$WORK/dl/port.zip"            # tiết kiệm ổ đĩa
+if [ -n "$XI15_ODM" ]; then
+  X="$WORK/xi15"; mkdir -p "$X"/odm/{etc/camera,lib64,lib/rfsa/adsp}   # công cụ không tự tạo thư mục
+  for f in lib64/libmiphone_capture_bokeh.so lib/rfsa/adsp/libmialgo_bokeh_effect_cdsp_skel.so \
+      etc/camera/{dualcam_bokeh_params_pro.json,dualcam_prebokeh_params_pro.json,mdbokeh_ngt.bin,NGT_compressed.bin,norm_circle.bin}; do
+    extract.erofs -i "$WORK/port/odm.img" -X "/$f" -o "$X" >/dev/null 2>&1 || die "odm của ROM nguồn không có $f"
+  done
+  rm -f "$WORK/port/odm.img"
+  python3 -B "$ROOT/devices/$DEVICE/camera/xi15/make.py" "$X/odm" "$XI15_DIR"
+  rm -rf "$X"
+fi
 if [ -n "$BASE_CACHE" ] && [ -z "${BASE_CACHE_MISS:-}" ]; then
   rm -rf "$WORK/base"; mv "$BASE_CACHE/base" "$WORK/base"; mv "$BASE_CACHE/flash" "$WORK/flash"
   BASE_SUPER_SIZE="$(cat "$BASE_CACHE/super_size" 2>/dev/null || true)"
@@ -316,7 +330,7 @@ fi
 
 # 4e. Sửa vendor/odm và system để hai bên chạy được với nhau
 python3 "$ROOT/scripts/legacy_vendor.py" "$T" "$B" \
-  "$ROOT/devices/$DEVICE/launchers/prebuilt" "$ROOT/devices/$DEVICE/seccomp" "$NFC_APK" "$AI_DIR"
+  "$ROOT/devices/$DEVICE/launchers/prebuilt" "$ROOT/devices/$DEVICE/seccomp" "$NFC_APK" "$AI_DIR" "$XI15_DIR"
 
 # 4e'. Bỏ app thừa để giảm dung lượng
 while read -r rel; do

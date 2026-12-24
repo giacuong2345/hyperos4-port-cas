@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ghép system Android 17 (chỉ 64-bit) với vendor gốc Xiaomi đời cũ của cas.
 
-legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy> <NQNfcNci.apk> <thư mục AI>
+legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy> <NQNfcNci.apk> <thư mục AI> <thư mục xoá phông>
 Cây có dạng <cây>/<phân vùng>/... và <cây>/config/<phân vùng>_{fs_config,file_contexts}.
 Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để không ra ROM sửa dở.
 """
@@ -22,7 +22,7 @@ import zlib
 import patch_camera
 import tune_video
 
-T, B, LAUNCHERS, POLICY, NFC_APK, AI = sys.argv[1:7]
+T, B, LAUNCHERS, POLICY, NFC_APK, AI, BLUR = sys.argv[1:8]
 V = f"{B}/vendor"
 LABEL = "u:object_r:%s:s0"
 
@@ -477,11 +477,19 @@ def camera():
     subprocess.run([sys.executable, "-B", f"{src}/make_depth.py", f"{AI}/depth.dlc",
                     f"{src}/prebuilt/{os.path.basename(lib)}", f"{AI}/{os.path.basename(lib)}"], check=True)
     copy_new(f"{AI}/{os.path.basename(lib)}", B, lib, "same_process_hal_file")
+    # bộ xoá phông của Xiaomi 15 (devices/cas/camera/xi15); nó tìm các tệp thông số cạnh nhau
+    names = sorted(os.listdir(BLUR))
+    if "libcas_dsp.so" not in names or "libmiphone_capture_bokeh.so" not in names:
+        die(f"thiếu bộ xoá phông Xiaomi 15 trong {BLUR}")
+    for name in names:
+        if os.path.exists(f"{V}/lib64/{name}"):
+            die(f"vendor của cas đã có {name}")
+        copy_new(f"{BLUR}/{name}", B, f"vendor/lib64/{name}", "same_process_hal_file")
     engine = f"{V}/lib64/libmialgoengine.so"
     subprocess.run([sys.executable, "-B", f"{src}/patch_engine.py", engine, engine + ".new"], check=True)
     shutil.copymode(engine, engine + ".new")
     os.replace(engine + ".new", engine)
-    log("camera: độ sâu chân dung dùng mạng Xiaomi 15 trên GPU, da xử lý theo mạng tách da")
+    log("camera: độ sâu chân dung dùng mạng Xiaomi 15 trên GPU, da xử lý theo mạng tách da, xoá phông Xiaomi 15")
     tune_video.main(f"{V}/lib64/camera")
     # ống 2x và 5x giữ màu trắng nhận từ ống trước đó (devices/cas/camera/white.c)
     awb = f"{V}/lib64/camera/components/com.qti.stats.awb.so"

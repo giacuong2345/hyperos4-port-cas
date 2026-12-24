@@ -250,6 +250,11 @@ def main():
         with open(front, "rb") as f:
             if b"MNNDEPTHSLOT0001" in f.read():
                 errors.append("camera: mạng độ sâu chưa có trọng số")
+        need = ["libmiphone_capture_bokeh.so", "libcas_dsp.so", "dualcam_prebokeh_params_pro.json", "norm_circle.bin", "mdbokeh_ngt.bin",
+                "NGT_compressed.bin", *(f"cas_bokeh_{n}.json" for n in range(24, 81, 8))]
+        lost = [n for n in need if not os.path.isfile(f"{vendor}/lib64/{n}")]
+        if lost:
+            errors.append(f"camera: bộ xoá phông Xiaomi 15 thiếu {', '.join(lost)}")
     if '"support_hdr_enhance">true' not in read(f"{tree}/product/etc/device_features/cas.xml"):
         errors.append("Thư viện ảnh mất tăng cường HDR")
     if len(glob.glob(f"{tree}/product/priv-app/*ExtraPhoto*")) != 1:
