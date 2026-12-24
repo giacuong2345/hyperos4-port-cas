@@ -489,7 +489,9 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
                 const float blue = near(-38, 45), green = near(165, 38), red = near(114, 24);
                 const float on = (m ? step(sat, 7 - 2 * blue, 18 - 6 * blue) : step(sat, 7, 18)) * (1 - step(sat, 55, 95));
                 const float gain = 1 + on * (.10f + (m ? .75f : .28f) * blue + .12f * green - .03f * red);
-                const float turn = on * (3 * blue * step(-37 - hue, -8, 8) + 8 * near(148, 26)) / 57.2958f;
+                // Chỉ xoay màu lá úa; dưới khoảng 143 độ là vàng hồng, be, gỗ, da: xoay là ngả vàng chanh.
+                const float leaf = near(148, 26) * step(hue, 143, 155);
+                const float turn = on * (3 * blue * step(-37 - hue, -8, 8) + 8 * leaf) / 57.2958f;
                 const float cs = std::cos(turn) * gain, sn = std::sin(turn) * gain;
                 table[(size_t)m << 16 | i << 8 | j] = {(int8_t)std::clamp(std::lround((b * cs - t * sn - b) * 8), -127l, 127l),
                                                       (int8_t)std::clamp(std::lround((b * sn + t * cs - t) * 8), -127l, 127l)};
