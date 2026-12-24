@@ -418,7 +418,7 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     });
     if (skin) {
         for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - .85f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
+            for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - .68f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
         box(keep, W, H, 3);
     }
     const int r = std::max(8, std::max(W, H) / 40);

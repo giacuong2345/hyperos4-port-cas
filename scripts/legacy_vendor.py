@@ -318,6 +318,12 @@ def only64():
     # Mặc định của mediaserver_dynamic_QCOM.rc là mediaserver32, file không có trong donor:
     # thiếu thuộc tính này thì media.player không bao giờ chạy, hỏng cả phát lẫn quay video.
     append(f"{V}/build.prop", "\nro.mediaserver.64b.enable=true\n")
+    # HyperOS 4 chỉ nhận tần số quét qua framework (miui_refresh_rate). Thiếu dòng này PowerKeeper gửi
+    # theo đường cũ qua HAL, framework đứng ở nền 60 Hz và nhảy 60/120 theo từng lần chạm dù người
+    # dùng chọn 120; giới hạn Hz khi máy nóng cũng không tới được framework. Dòng thứ ba bỏ việc ép
+    # 60 Hz cho app video, nếu không TikTok, YouTube vẫn đổi chế độ màn hình ở mỗi lần vuốt.
+    sub(f"{V}/build.prop", r"^#ro\.vendor\.fps\.switch\.default=true$",
+        "ro.vendor.fps.switch.default=true\nro.vendor.fps.switch.thermal=true\nro.vendor.video.decode.only=true")
     for f, part in ((f"{V}/build.prop", "vendor"), (f"{B}/odm/etc/build.prop", "odm")):
         sub(f, rf"^(ro\.{part}\.product\.cpu\.abilist)=.*$", r"\1=arm64-v8a")
         sub(f, rf"^(ro\.{part}\.product\.cpu\.abilist32)=.*$", r"\1=")

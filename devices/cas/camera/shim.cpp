@@ -253,7 +253,7 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     float white = 0, skin = 0, noise = 0, soft = 0;
     if (known && enabled("persist.camera.cas.skin")) {   // không có người thì không đoán da theo màu
         const float level = std::clamp(smooth, 0, 100) / 100.f;
-        white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1);
+        white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1, ai.data());
         skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level, ai.data(), known == 2);
     }
     const double t2 = now();
