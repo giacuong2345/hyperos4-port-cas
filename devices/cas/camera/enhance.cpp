@@ -231,9 +231,9 @@ float recover(uint8_t *yp, int ys, int w, int h, const float *skin) {
             for (int x = 0; x < W; x++) {
                 const size_t k = (size_t)y * W + x;
                 const float keep = skin ? 1 - .85f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f) : 1;
-                const float add = soft * step(act[k], lo, hi) * (1 - .35f * step(act[k], 12, 26)) * keep *
+                const float add = soft * step(act[k], lo, hi) * (1 - .55f * step(act[k], 9, 22)) * keep *
                                   (1.3f * (p[k] - a[k]) + 1.4f * (a[k] - b[k]));
-                b[k] = std::clamp(p[k] + add, low[k] - 2.5f, high[k] + 2.5f) - p[k];
+                b[k] = std::clamp(p[k] + add, low[k] - 2.5f * (1 - step(high[k], 212, 238)), high[k] + 2.5f) - p[k];
             }
     });
     rows(H * 2, [&](int from, int to) {
@@ -344,16 +344,16 @@ void EnhanceCpu(const EnhanceJob &job) {
                 const size_t o = (size_t)(y - y0 + PAD) * w;
                 const float *S = &s.src[o], *D = &s.det[o], *A = &s.act[o];
                 for (int x = 0; x < w; x++) {
-                    // Mép vốn đã gắt thì tăng ít, tránh viền.
+                    // Mép vốn đã gắt, vải dệt, hoa văn đậm thì tăng ít, tránh viền và khỏi bị gắt.
                     const float real = step(A[x], lo, hi);
-                    const float gain = power * real * (1 - .6f * step(A[x], 9, 20)) * kp[x] - calm[(int)S[x]] * (1 - real);
+                    const float gain = power * real * (1 - .75f * step(A[x], 6.5f, 17)) * kp[x] - calm[(int)S[x]] * (1 - real);
                     add[x] = std::clamp(D[x] * gain, -14.f, 11.f);
                 }
                 uint8_t *O = &out[(size_t)y * w];
                 for (int x = 0; x < w; x++) {
                     const int l = std::max(x - 1, 0), e = std::min(x + 1, w - 1);
                     const float mx = std::max({S[l], S[x], S[e], S[x - w], S[x + w]}), mn = std::min({S[l], S[x], S[e], S[x - w], S[x + w]});
-                    const float t = std::clamp(S[x] + add[x], mn - 5, mx + 4) + lc[x] + curve[(int)S[x]] * kp[x];
+                    const float t = std::clamp(S[x] + add[x], mn - 5 * (1 - step(mx, 212, 238)), mx + 4) + lc[x] + curve[(int)S[x]] * kp[x];
                     O[x] = (uint8_t)std::clamp(t + .5f, 0.f, 255.f);
                 }
             }
@@ -447,12 +447,16 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     for (float v : Y) deep += v > 8 && v < 55;
     std::nth_element(order.begin(), order.begin() + N * 97 / 100, order.end());
     const float range = step((float)deep / N, .04f, .16f) * step(order[N * 97 / 100], 160, 195);
+    // Sát bóng đèn, cửa sổ cháy sáng thì không làm đậm thêm phía tối, nếu không có viền đen quanh đèn.
+    Plane lamp(N);
+    for (size_t k = 0; k < N; k++) lamp[k] = step(Y[k], 222, 246);
+    box(lamp, W, H, r);
     for (size_t k = 0; k < N; k++) {
         const float base = a[k] * Y[k] + b[k], d = Y[k] - base;
         const float lift = 20 * dark * step(base, 10, 45) * (1 - step(base, 80, 170)) * (1 - sky[k]) * keep[k];
         const float open = 13 * range * step(base, 9, 34) * (1 - step(base, 55, 110)) * (1 - dark * sky[k]);
         // Phía tối của mép đậm lên ít hơn phía sáng, để vật tối trên nền sáng không có quầng.
-        const float local = 12 * std::tanh(d * (d < 0 ? .30f : .45f) / 12);
+        const float local = 12 * std::tanh(d * (d < 0 ? .30f * (1 - .85f * step(lamp[k], 0, .08f)) : .45f) / 12);
         c[k] = local * keep[k] + std::max(lift, open);
     }
     // Độ nhiễu: mức chi tiết của các mảng trơn nhất.
@@ -486,9 +490,11 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
                 auto near = [hue](float mid, float half) {
                     return 1 - step(std::fabs(std::remainder(hue - mid, 360.f)), half * .5f, half);
                 };
-                const float blue = near(-38, 45), green = near(165, 38), red = near(114, 24);
+                // Gỗ, tường nâu, be, vàng hồng chỉ đậm lên rất ít: ánh đèn vốn đã làm chúng ngả vàng.
+                const float blue = near(-38, 45), green = near(165, 38) * (hue < 0 ? 1 : step(hue, 143, 157)), red = near(114, 24);
+                const float warm = near(132, 32);
                 const float on = (m ? step(sat, 7 - 2 * blue, 18 - 6 * blue) : step(sat, 7, 18)) * (1 - step(sat, 55, 95));
-                const float gain = 1 + on * (.10f + (m ? .75f : .28f) * blue + .12f * green - .03f * red);
+                const float gain = 1 + on * (.10f - .06f * warm + (m ? .75f : .28f) * blue + .12f * green - .03f * red);
                 // Chỉ xoay màu lá úa; dưới khoảng 143 độ là vàng hồng, be, gỗ, da: xoay là ngả vàng chanh.
                 const float leaf = near(148, 26) * step(hue, 143, 155);
                 const float turn = on * (3 * blue * step(-37 - hue, -8, 8) + 8 * leaf) / 57.2958f;

@@ -67,12 +67,12 @@ kernel void finish(global const uchar *src, global const half *det, global const
     for (int d = -2; d <= 2; d++) a += vload_half(k + clamp(x + d, 0, w - 1), act);
     a *= .04f;
     const float real = ss(a, lo, hi);
-    const float gain = power * real * (1 - .6f * ss(a, 9, 20)) * kp - calm[src[y * ys + x]] * (1 - real);
+    const float gain = power * real * (1 - .75f * ss(a, 6.5f, 17)) * kp - calm[src[y * ys + x]] * (1 - real);
     const float add = clamp(vload_half(k + x, det) * gain, -14.f, 11.f);
     const int l = max(x - 1, 0), e = min(x + 1, w - 1), row = y * ys;
     const float c = src[row + x], s1 = src[row + l], s2 = src[row + e], s3 = src[max(y - 1, 0) * ys + x], s4 = src[min(y + 1, h - 1) * ys + x];
     const float mx = max(max(max(s1, s2), max(s3, s4)), c), mn = min(min(min(s1, s2), min(s3, s4)), c);
-    const float t = clamp(c + add, mn - 5, mx + 4) + add0 + curve[(int)c] * kp;
+    const float t = clamp(c + add, mn - 5 * (1 - ss(mx, 212, 238)), mx + 4) + add0 + curve[(int)c] * kp;
     out[y * w + x] = (uchar)clamp(t + .5f, 0.f, 255.f);
 }
 
