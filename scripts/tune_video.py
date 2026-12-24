@@ -140,8 +140,8 @@ def colour(t):
 
 
 def warm(h, s):
-    """Độ đậm cộng thêm cho màu cam, vàng đậm; màu da (độ đậm dưới 0,5) không đổi."""
-    return .08 * step(s, .5, .75) * (1 - step(abs(math.remainder(h - 30, 360)), 15, 35))
+    """Mức áp dụng cho màu cam, vàng đậm; màu da (độ đậm dưới 0,5) không đổi."""
+    return step(s, .5, .75) * (1 - step(abs(math.remainder(h - 30, 360)), 15, 35))
 
 
 def match(t, lens):
@@ -172,9 +172,11 @@ def match(t, lens):
         near = q if any(old[q]) else min(full, key=lambda f: (abs(zones[f][0] - lux), abs(zones[f][1] - cct)))
         v = list(old[near])
         for j in range(384):
-            ds = warm(15 * (j // 16), j % 16 / 16)
-            if ds:
-                v[384 + j] = min(max(v[384 + j] + ds, -.3), max(.3, v[384 + j]))
+            on = warm(15 * (j // 16), j % 16 / 16)
+            if on:
+                v[384 + j] = min(max(v[384 + j] + .08 * on, -.3), max(.3, v[384 + j]))
+                if lens == "tele5x":
+                    v[j] = max(v[j] - 3 * on, -15)
         struct.pack_into("<768f", t.d, q, *v)
     return len(zones)
 
@@ -182,10 +184,16 @@ def match(t, lens):
 LUMA = (.2126, .7152, .0722)
 
 
+RED = {"tele2x": 1.05, "tele5x": 1.07}
+
+
 def matrix(t, lens):
-    """Ma trận màu của ống 5x: bộ mặc định đậm ngang ống chính (khoảng 2,9), bộ dùng cho một số chế độ
-    chỉ 2,2 đến 2,6 nên ảnh nhạt. Nâng bộ nhạt lên cùng mức; tổng mỗi hàng vẫn là 1 nên màu xám không đổi."""
-    if lens != "tele5x":
+    """Ma trận màu của hai ống tele.
+    Ống 5x: bộ mặc định đậm ngang ống chính (khoảng 2,9), bộ dùng cho một số chế độ chỉ 2,2 đến 2,6
+    nên ảnh nhạt; nâng lên cùng mức, tổng mỗi hàng vẫn là 1 nên màu xám không đổi.
+    Cả hai: đo trên mặt bàn trắng thì thiếu đỏ 7% (2x) và 10% (5x) so với 1x, nên trắng ngả xanh.
+    Bù khoảng 2/3 mức đó; vùng đèn vàng (dưới 3500 K) chưa đo nên giữ nguyên."""
+    if lens not in RED:
         return 0
     done = set()
     for i, (name, _, _, _) in t.sym.items():
@@ -195,19 +203,26 @@ def matrix(t, lens):
             _, _, o, size = t.sym[a]
             if size % 72:
                 raise SystemExit(f"{t.path}: ma trận màu lạ")
-            for p in range(o + 16, o + size, 72):
-                m = t.floats(p, 9)
-                if any(abs(sum(m[r:r + 3]) - 1) > .01 for r in (0, 3, 6)):
+            for z in range(o, o + size, 72):
+                p = z + 16
+                if p in done:
+                    continue
+                m = list(t.floats(p, 9))
+                if any(abs(sum(m[r:r + 3]) - 1) > .01 for r in (0, 3, 6)) or m[0] < 1:
                     raise SystemExit(f"{t.path}: ma trận màu lạ")
                 grey = [sum(LUMA[r] * m[3 * r + c] for r in range(3)) for c in range(3)]
                 depth = math.sqrt(sum((m[j] - grey[j % 3]) ** 2 for j in range(9)))
-                if p in done or not 2 < depth < 2.85:   # dưới 2 là ma trận đơn vị
+                if depth < 2:       # ma trận đơn vị
                     continue
                 done.add(p)
-                k = 2.9 / depth
-                struct.pack_into("<9f", t.d, p, *(grey[j % 3] + (m[j] - grey[j % 3]) * k for j in range(9)))
+                if lens == "tele5x":
+                    k = max(2.9 / depth, 1)
+                    m = [grey[j % 3] + (m[j] - grey[j % 3]) * k for j in range(9)]
+                if t.floats(z + 8, 1)[0] > 3500:
+                    m[:3] = [x * RED[lens] for x in m[:3]]
+                struct.pack_into("<9f", t.d, p, *m)
     if not done:
-        raise SystemExit(f"{t.path}: không thấy ma trận màu nhạt")
+        raise SystemExit(f"{t.path}: không thấy ma trận màu")
     return len(done)
 
 
