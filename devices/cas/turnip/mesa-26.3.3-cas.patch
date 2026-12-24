@@ -1,3 +1,25 @@
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 5a953a0..5a2a44a 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -574,7 +574,7 @@ add_gpus([
+         GPUId(650),
+     ], A6xxGPUInfo(
+         CHIP.A6XX,
+-        [a6xx_base, a6xx_gen3],
++        [a6xx_base, a6xx_gen3, GPUProps(concurrent_resolve = True)],
+         num_ccu = 3,
+         tile_align_w = 96,
+         tile_align_h = 16,
+@@ -593,7 +593,7 @@ add_gpus([
+             [A6XXRegs.REG_A6XX_TPL1_DBG_ECO_CNTL, 0x01008000],
+             [A6XXRegs.REG_A6XX_GRAS_DBG_ECO_CNTL, 0],
+             [A6XXRegs.REG_A6XX_SP_CHICKEN_BITS, 0x00001400],
+-            [A6XXRegs.REG_A6XX_SP_DBG_ECO_CNTL, 0x01000000],
++            [A6XXRegs.REG_A6XX_SP_DBG_ECO_CNTL, 0x03000000],
+             [A6XXRegs.REG_A6XX_HLSQ_DBG_ECO_CNTL, 0],
+             [A6XXRegs.REG_A6XX_VPC_DBG_ECO_CNTL, 0x02000000],
+             [A6XXRegs.REG_A6XX_UCHE_UNKNOWN_0E12, 0x1],
 diff --git a/src/freedreno/fdl/fd6_format_table.c b/src/freedreno/fdl/fd6_format_table.c
 index 28644f9..b57d1cc 100644
 --- a/src/freedreno/fdl/fd6_format_table.c
@@ -82,6 +104,297 @@ index da66c6f..97ac329 100644
  };
  
  static inline uint32_t
+diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
+index 3c7c5f5..1a3c056 100644
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -192,6 +192,28 @@ uses_significant_16bit_alu(struct ir3_shader_variant *v)
+  * Thus, the performance impact of doubling threadsize is quite complicated, and
+  * we use heuristics when the choice is available to us.
+  */
++/* Texturing FS hide latency better with fewer, wider waves: the a650 blob (2025
++ * compiler) doubles them up to half of the register file.
++ */
++static bool
++is_a650_sampling_fs(struct ir3_shader_variant *v)
++{
++   if (v->type != MESA_SHADER_FRAGMENT || !v->ir ||
++       fd_dev_gpu_id(v->compiler->dev_id) != 650)
++      return false;
++
++   if (v->num_sampler_prefetch)
++      return true;
++
++   foreach_block (block, &v->ir->block_list) {
++      foreach_instr (instr, &block->instr_list) {
++         if (is_tex(instr))
++            return true;
++      }
++   }
++   return false;
++}
++
+ bool
+ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
+ {
+@@ -233,6 +255,8 @@ ir3_should_double_threadsize(struct ir3_shader_variant *v, unsigned regs_count)
+       if (!v->ir || uses_significant_16bit_alu(v)) {
+          /* Check that doubling the threadsize wouldn't exceed the regfile size */
+          return regs_count * 2 <= compiler->reg_size_vec4;
++      } else if (is_a650_sampling_fs(v)) {
++         return regs_count * 2 <= compiler->reg_size_vec4 / 2;
+       } else {
+          return regs_count * 2 <= compiler->reg_size_vec4 / 4;
+       }
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 5ae6692..74c4b2a 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -2298,8 +2298,39 @@ pack_blit_event_clear_value(const VkClearValue *val, enum pipe_format format, ui
+ #undef PACK_F
+ }
+ 
++bool
++tu6_concurrent_resolve(const struct tu_device *dev)
++{
++   return dev->physical_device->info->chip == A6XX &&
++          dev->physical_device->info->props.concurrent_resolve &&
++          !TU_DEBUG(NO_CONCURRENT_RESOLVES);
++}
++
++/* The blob numbers color buffers by their MRT index within the subpass, not by
++ * the order in which they are resolved.
++ */
++static uint32_t
++tu6_resolve_buffer_id(struct tu_cmd_buffer *cmd,
++                      const struct tu_render_pass_attachment *att,
++                      VkFormat format)
++{
++   if (vk_format_has_depth(format))
++      return 0x8;
++   if (vk_format_has_stencil(format))
++      return 0x9;
++
++   const struct tu_subpass *subpass = cmd->state.subpass;
++   for (uint32_t i = 0; i < subpass->color_count; i++) {
++      uint32_t a = subpass->color_attachments[i].attachment;
++      if (a != VK_ATTACHMENT_UNUSED && &cmd->state.pass->attachments[a] == att)
++         return i;
++   }
++   return 0;
++}
++
+ static void
+-event_blit_setup(struct tu_cs *cs,
++event_blit_setup(struct tu_cmd_buffer *cmd,
++                 struct tu_cs *cs,
+                  uint32_t buffer_id,
+                  const struct tu_render_pass_attachment *att,
+                  enum a6xx_blit_event_type blit_event_type,
+@@ -2319,6 +2350,7 @@ event_blit_setup(struct tu_cs *cs,
+                            vk_format_is_depth_or_stencil(att->format),
+                         .depth = vk_format_is_depth_or_stencil(att->format),
+                         .clear_mask = clear_mask,
++                        .last = tu6_concurrent_resolve(cmd->device) ? 2u : 0u,
+                         .buffer_id = buffer_id));
+ }
+ 
+@@ -2374,7 +2406,7 @@ tu7_generic_layer_clear(struct tu_cmd_buffer *cmd,
+    tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_CLEAR_COLOR_DW0, 4);
+    tu_cs_emit_array(cs, clear_vals, 4);
+ 
+-   event_blit_setup(cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask);
++   event_blit_setup(cmd, cs, buffer_id, att, BLIT_EVENT_CLEAR, clear_mask);
+    event_blit_run<A7XX>(cmd, cs, att, fdl_view, layer, separate_stencil);
+ }
+ 
+@@ -4848,6 +4880,7 @@ template <chip CHIP>
+ static void
+ clear_gmem_attachment(struct tu_cmd_buffer *cmd,
+                       struct tu_cs *cs,
++                      const struct tu_render_pass_attachment *att,
+                       uint32_t buffer_id,
+                       enum pipe_format format,
+                       uint8_t clear_mask,
+@@ -4858,8 +4891,14 @@ clear_gmem_attachment(struct tu_cmd_buffer *cmd,
+    tu_cs_emit(cs, A6XX_RB_RESOLVE_SYSTEM_BUFFER_INFO_COLOR_FORMAT(
+             blit_base_format<CHIP>(format, false, true)));
+ 
++   const bool conc = CHIP == A6XX && tu6_concurrent_resolve(cmd->device);
++   if (conc)
++      buffer_id = tu6_resolve_buffer_id(
++         cmd, att, format == PIPE_FORMAT_S8_UINT ? VK_FORMAT_S8_UINT : att->format);
++
+    tu_cs_emit_regs(cs, A6XX_RB_RESOLVE_OPERATION(.type = BLIT_EVENT_CLEAR,
+                                          .clear_mask = clear_mask,
++                                         .last = conc ? 2u : 0u,
+                                          .buffer_id = buffer_id));
+ 
+    tu_cs_emit_pkt4(cs, REG_A6XX_RB_RESOLVE_GMEM_BUFFER_BASE, 1);
+@@ -4966,17 +5005,17 @@ tu_emit_clear_gmem_attachment(struct tu_cmd_buffer *cmd,
+       if (att->format == VK_FORMAT_D32_SFLOAT_S8_UINT) {
+          if (mask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+             uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(resolve_group, VK_FORMAT_D32_SFLOAT);
+-            clear_gmem_attachment<CHIP>(cmd, cs, buffer_id, PIPE_FORMAT_Z32_FLOAT, 0xf,
++            clear_gmem_attachment<CHIP>(cmd, cs, att, buffer_id, PIPE_FORMAT_Z32_FLOAT, 0xf,
+                                   tu_attachment_gmem_offset(cmd, att, layer), value);
+          }
+          if (mask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+             uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(resolve_group, VK_FORMAT_S8_UINT);
+-            clear_gmem_attachment<CHIP>(cmd, cs, buffer_id, PIPE_FORMAT_S8_UINT, 0xf,
++            clear_gmem_attachment<CHIP>(cmd, cs, att, buffer_id, PIPE_FORMAT_S8_UINT, 0xf,
+                                   tu_attachment_gmem_offset_stencil(cmd, att, layer), value);
+          }
+       } else {
+          uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(resolve_group, att->format);
+-         clear_gmem_attachment<CHIP>(cmd, cs, buffer_id, format, aspect_write_mask(format, mask),
++         clear_gmem_attachment<CHIP>(cmd, cs, att, buffer_id, format, aspect_write_mask(format, mask),
+                                tu_attachment_gmem_offset(cmd, att, layer), value);
+       }
+    }
+@@ -5653,7 +5692,9 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
+    }
+ 
+    uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(resolve_group, format);
+-   event_blit_setup(cs, buffer_id, attachment, blit_event_type, clear_mask);
++   if (CHIP == A6XX && tu6_concurrent_resolve(cmd->device))
++      buffer_id = tu6_resolve_buffer_id(cmd, attachment, format);
++   event_blit_setup(cmd, cs, buffer_id, attachment, blit_event_type, clear_mask);
+ 
+    const struct fdl6_view *fdl_view = tu_image_view_fdl_view(iview, separate_stencil);
+ 
+@@ -5770,6 +5811,10 @@ load_3d_blit(struct tu_cmd_buffer *cmd,
+              const struct tu_render_pass_attachment *att,
+              bool separate_stencil)
+ {
++   if (CHIP == A6XX && tu6_concurrent_resolve(cmd->device)) {
++      /* The previous tile's stores may still be reading GMEM. */
++      tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_BLIT_CACHE);
++   }
+    if (CHIP >= A7XX && vk_format_is_depth_or_stencil(att->format)) {
+       /* Workaround for when concurrent resolve is enabled.
+        * We have to wait until all CP_EVENT_WRITE::BLIT are completed,
+@@ -6013,7 +6058,7 @@ store_cp_blit(struct tu_cmd_buffer *cmd,
+ 
+    /* sync GMEM writes with CACHE. */
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+-   if (CHIP >= A7XX)
++   if (CHIP >= A7XX || tu6_concurrent_resolve(cmd->device))
+       /* On A7XX, we need to wait for any CP_EVENT_WRITE::BLIT operations
+        * arising from GMEM load/clears to land before we can continue.
+        */
+@@ -6415,6 +6460,8 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
+ 
+    assert(cmd->state.gmem_layout == TU_GMEM_LAYOUT_AVOID_CCU);
+ 
++   cmd->state.gmem_slow_store = true;
++
+    if (fast_path_conditional) {
+       tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(PRED_TEST) |
+                          CP_COND_REG_EXEC_0_PRED_BIT(no_fast_store_predicate));
+diff --git a/src/freedreno/vulkan/tu_clear_blit.h b/src/freedreno/vulkan/tu_clear_blit.h
+index feffa54..966526d 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.h
++++ b/src/freedreno/vulkan/tu_clear_blit.h
+@@ -46,6 +46,12 @@ tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
+                   bool per_layer_rect,
+                   const VkRect2D *rect);
+ 
++/* a650: resolves run in parallel with rendering, like on a7xx, but are tracked
++ * by MRT index + the LAST field instead of resolve groups.
++ */
++bool
++tu6_concurrent_resolve(const struct tu_device *dev);
++
+ struct tu_resolve_group {
+    uint32_t color_buffer_id;
+    bool pending_resolves;
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index f78a9ce..726059c 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -453,7 +453,8 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+    bool emit_subpass_slice_fence =
+       emit_cache_invalidate_gmem || emit_subpass_slice_wait;
+ 
+-   if (CHIP >= A7XX && (flushes & TU_CMD_FLAG_BLIT_CACHE_CLEAN) &&
++   if ((CHIP >= A7XX || tu6_concurrent_resolve(cmd_buffer->device)) &&
++       (flushes & TU_CMD_FLAG_BLIT_CACHE_CLEAN) &&
+        /* On newer HW SUBPASS_FENCE implicitly waits for resolve events to
+         * finish, so we don't need this if we're emitting it.
+         */
+@@ -768,7 +769,7 @@ emit_rb_ccu_cntl(struct tu_cs *cs, struct tu_device *dev, bool gmem)
+          .gmem_fast_clear_disable =
+             !dev->physical_device->info->props.has_gmem_fast_clear,
+          .concurrent_resolve =
+-            dev->physical_device->info->props.concurrent_resolve,
++            tu6_concurrent_resolve(dev),
+          .depth_offset_hi = depth_offset_hi,
+          .color_offset_hi = color_offset_hi,
+          .depth_cache_size = static_cast<enum a6xx_ccu_cache_size>(cfg->depth_cache_fraction),
+@@ -3869,7 +3870,15 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    tu_cs_emit_call(cs, &cmd->tile_store_cs);
+ 
+    tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
+-   tu_cs_emit_wfi(cs);
++   /* Event stores and the next tile's clears/loads of the same buffer are
++    * ordered by the CCU when concurrent resolve is on; the blob has no wait
++    * here either. Anything else that reads GMEM still needs one.
++    */
++   if (CHIP != A6XX || !tu6_concurrent_resolve(cmd->device) ||
++       cmd->state.pass->subpass_count > 1 ||
++       cmd->state.gmem_slow_store || cmd->state.suspending ||
++       cmd->state.resuming || cmd->state.pass->has_fdm)
++      tu_cs_emit_wfi(cs);
+ 
+    tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
+ 
+@@ -3910,6 +3919,8 @@ tu6_tile_render_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    }
+ 
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_BLIT_CACHE);
++   if (CHIP == A6XX && tu6_concurrent_resolve(cmd->device))
++      tu_cs_emit_wfi(cs);
+ 
+    cmd->device->autotune->end_renderpass(cmd, cs, rp_ctx);
+ 
+@@ -4078,6 +4089,7 @@ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
+     * called from tu6_render_tile().
+     */
+    tu_cs_begin(&cmd->tile_store_cs);
++   cmd->state.gmem_slow_store = false;
+    tu6_emit_tile_store_cs<CHIP>(cmd, &cmd->tile_store_cs);
+    tu_cs_end(&cmd->tile_store_cs);
+ 
+@@ -7699,6 +7711,12 @@ tu_emit_subpass_stores(struct tu_cmd_buffer *cmd,
+ 
+       tu_emit_resolve_group<CHIP>(cmd, cs, &resolve_group);
+ 
++      /* The next subpass may reuse this GMEM for another attachment. */
++      if (CHIP == A6XX && tu6_concurrent_resolve(cmd->device)) {
++         tu_emit_event_write<CHIP>(cmd, cs, FD_CCU_CLEAN_BLIT_CACHE);
++         tu_cs_emit_wfi(cs);
++      }
++
+       tu_cond_exec_end(cs);
+ 
+       if (cmd->state.pass->has_fdm)
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index 14c38d7..3b033b2 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -656,6 +656,11 @@ struct tu_cmd_state
+ 
+    bool suspending, resuming;
+ 
++   /* A store of the current render pass reads GMEM with a draw or 2D blit, so
++    * the next tile has to wait for it.
++    */
++   bool gmem_slow_store;
++
+    struct tu_lrz_state lrz;
+ 
+    struct tu_draw_state lrz_and_depth_plane_state;
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
 index 6ef1b78..0f7ff34 100644
 --- a/src/freedreno/vulkan/tu_image.cc
