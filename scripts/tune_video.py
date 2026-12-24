@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Chỉnh màu, độ nét, chống rung và tốc độ màn trập của video trong bảng thông số camera của ROM gốc.
+"""Chỉnh màu, độ nét, chống rung, tốc độ màn trập của video và màu ảnh của ống 2x, 5x trong bảng
+thông số camera của ROM gốc.
 
 Các bảng này do chip ảnh (ISP) và bộ chống rung đọc, nên không thêm việc cho CPU/GPU.
-Mỗi chế độ có bảng riêng: ảnh chụp dùng bảng khác, ở đây chỉ sửa bảng của khung ngắm và video.
+Mỗi chế độ có bảng riêng. Bảng ảnh chụp chỉ đụng tới ở hai ống tele, để màu gần với ống chính.
 Sửa số tại chỗ, không đổi kích thước tệp. Bố cục khác với dự kiến thì dừng.
 
   tune_video.py <vendor/lib64/camera>
@@ -138,6 +139,46 @@ def colour(t):
     return len(done)
 
 
+def warm(h, s):
+    """Độ đậm cộng thêm cho màu cam, vàng đậm; màu da (độ đậm dưới 0,5) không đổi."""
+    return .08 * step(s, .5, .75) * (1 - step(abs(math.remainder(h - 30, 360)), 15, 35))
+
+
+def match(t, lens):
+    """Màu ảnh chụp của ống tele. Đo cùng điểm trên một cảnh: màu cam ở 2x nhạt hơn 1x 0,12 độ đậm.
+    Ống 5x có 14/17 chế độ để trống bảng màu (toàn số 0): chép bảng của chế độ còn lại trong cùng tệp."""
+    if lens not in ("tele2x", "tele5x"):
+        return 0
+    zones = {}          # (nhiệt độ màu, vị trí 768 số) theo từng bảng, kèm độ sáng
+    for i, (name, mode, _, _) in t.sym.items():
+        if name != "tdl10_ipe" or t.usecase(mode) != SNAPSHOT:
+            continue
+        for a in t.under(i, "mod_tdl10_aec_data"):
+            _, _, o, size = t.sym[a]
+            for p in range(o, o + size, 48):
+                k = struct.unpack_from("<Q", t.d, p + 40)[0]
+                name, _, c, n = t.sym[k]
+                if name != "mod_tdl10_cct_data" or n % (CCT * 4):
+                    raise SystemExit(f"{t.path}: bảng màu lạ")
+                for q in range(c, c + n, CCT * 4):
+                    zones[q + 16] = (t.floats(p, 1)[0], t.floats(q, 1)[0])
+    old = {q: t.floats(q, 768) for q in zones}
+    if any(max(map(abs, v[:384])) > 30 or max(map(abs, v[384:])) > 1 for v in old.values()):
+        raise SystemExit(f"{t.path}: số trong bảng màu lạ")
+    full = [q for q in zones if any(old[q])]
+    if not full:
+        raise SystemExit(f"{t.path}: mọi bảng màu đều trống")
+    for q, (lux, cct) in zones.items():
+        near = q if any(old[q]) else min(full, key=lambda f: (abs(zones[f][0] - lux), abs(zones[f][1] - cct)))
+        v = list(old[near])
+        for j in range(384):
+            ds = warm(15 * (j // 16), j % 16 / 16)
+            if ds:
+                v[384 + j] = min(max(v[384 + j] + ds, -.3), max(.3, v[384 + j]))
+        struct.pack_into("<768f", t.d, q, *v)
+    return len(zones)
+
+
 def sharpen(t):
     """Chỉ khi đủ sáng: tối mà làm nét thêm thì chỉ thấy nhiễu."""
     done = set()
@@ -191,7 +232,7 @@ def steady(t, lens):
         # Cảm biến 4:3 quay 16:9 thừa sẵn chiều cao. 4K đã dùng chỗ thừa đó, 1080p thì chưa.
         raise_to("height_fhd30", min(t.floats(o + EIS["height_4k30"], 1)[0], .4))
         if struct.unpack_from("<I", t.d, o + EIS["blur_masking"])[0]:
-            raise_to("blur_min_strength", .8)
+            raise_to("blur_min_strength", .95)
             # Lia máy nhanh hơn ngưỡng này (rad/giây) thì lực trở lại đủ. Hai ngưỡng vốn trùng nhau
             # nên lực nhảy bậc lúc bắt đầu và kết thúc lia; tách ra để chuyển dần.
             for key, value in (("pan_min", .05), ("pan_max", .25)):
@@ -261,13 +302,15 @@ def main(folder):
         t = Tuning(path)
         size = len(t.d)
         c, s, e, x = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
+        m = match(t, lens)
         if not c or not e or not x or len(t.d) != size:
             raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x})")
         with open(path + ".new", "wb") as f:
             f.write(t.d)
         os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
         os.replace(path + ".new", path)
-        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng")
+        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng"
+              + (f"; ảnh: {m} bảng màu" if m else ""))
 
 
 if __name__ == "__main__":

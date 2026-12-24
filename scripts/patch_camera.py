@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vá app MiuiCamera (HyperOS 3) để chạy trên framework Android 17.
+"""Vá app MiuiCamera (HyperOS 3) để chạy trên framework Android 17 và quay được bằng ống 2x.
 
 patch_camera.py <MiuiCamera.apk vào> <apk ra>
 
@@ -7,6 +7,9 @@ App dựng StreamConfigurationMap bằng reflection với 18 tham số. Android 
 ba heicUltraHDR nên hàm dựng có 21 tham số, app không tìm thấy, nhận danh sách cỡ
 ảnh rỗng rồi không mở được camera. Bản vá sửa tại chỗ, không đổi kích thước dex và
 APK, nên khối chữ ký, căn lề và các file khác giữ nguyên.
+
+Bộ ghép ống kính lúc quay của HAL chỉ có 0,5x, 1x và 5x, nên mức 2x là ống chính cắt ra.
+Bản vá cho app mở thẳng ống 2x khi zoom từ 2x đến dưới 5x, và thêm ống 2x vào quay chuyên nghiệp.
 """
 import hashlib
 import re
@@ -33,8 +36,8 @@ def uleb(d, o):
             return r, o
 
 
-def code_offset(d):
-    """Vị trí mã lệnh (đơn vị 2 byte đầu tiên) và số đơn vị của FN trong CLS."""
+def code_offset(d, cls=CLS, fn=FN):
+    """Vị trí mã lệnh (đơn vị 2 byte đầu tiên) và số đơn vị của hàm fn trong lớp cls."""
     def u32(o):
         return struct.unpack_from("<I", d, o)[0]
 
@@ -45,7 +48,7 @@ def code_offset(d):
         return bytes(d[o:d.index(b"\0", o)])
 
     for i in range(cn):
-        if string(u32(to + 4 * u32(co + 32 * i))) != CLS:
+        if string(u32(to + 4 * u32(co + 32 * i))) != cls:
             continue
         o = u32(co + 32 * i + 24)
         sizes = []
@@ -54,14 +57,15 @@ def code_offset(d):
             sizes.append(v)
         for _ in range(2 * (sizes[0] + sizes[1])):
             _, o = uleb(d, o)
-        idx = 0
-        for _ in range(sizes[2]):
-            v, o = uleb(d, o)
-            idx += v
-            _, o = uleb(d, o)
-            code, o = uleb(d, o)
-            if string(u32(mo + 8 * idx + 4)) == FN:
-                return code + 16, u32(code + 12)
+        for count in sizes[2:]:       # hàm trực tiếp rồi hàm ảo, số thứ tự đếm lại từ đầu
+            idx = 0
+            for _ in range(count):
+                v, o = uleb(d, o)
+                idx += v
+                _, o = uleb(d, o)
+                code, o = uleb(d, o)
+                if code and string(u32(mo + 8 * idx + 4)) == fn:
+                    return code + 16, u32(code + 12)
     return None
 
 
@@ -129,6 +133,70 @@ def patch_dex(d):
     put(0xE6, const16(3, 18) + aput(35, 2, 3) + const16(3, 19), 10)
     put(0xF6, const16(4, 20), 2)
 
+    return bytes(d)
+
+
+def patch_method(d, cls, fn, units, edits):
+    """Thay lệnh tại chỗ: edits gồm (vị trí, hex cũ, hex mới); phần thừa điền nop."""
+    found = code_offset(d, cls, fn)
+    if not found:
+        return None
+    if found[1] != units:
+        die(f"{fn.decode()} khác bản đã biết, cần xem lại cách vá")
+    d = bytearray(d)
+    for at, old, new in edits:
+        old, new = bytes.fromhex(old), bytes.fromhex(new)
+        p = found[0] + 2 * at
+        if d[p:p + len(old)] != old or len(new) > len(old):
+            die(f"lệnh tại 0x{at:x} của {fn.decode()} khác bản đã biết")
+        d[p:p + len(old)] = new.ljust(len(old), b"\0")
+    return bytes(d)
+
+
+def tele_open(d):
+    """Chọn camera: chế độ quay (162), zoom từ 2x đến dưới 5x thì mở ống 2x."""
+    return patch_method(d, b"Lcom/android/camera/module/loader/camera2/Camera2DataContainer;",
+                        b"getActualOpenCameraId", 1500, [
+        (0x4B3, "7100501b00000c036e10b41a03000a0338032f00",
+         "7100ee7f0000"      # getUltraTeleMinZoomRatio()
+         "0a03" "2e030203"   # v3 = so sánh zoom với mức 5x
+         "3b033100"),        # từ 5x trở lên: đi tiếp như cũ
+        (0x4C5, "7110377f0a000a0339032100",
+         "1303a200" "333a2300"),   # chế độ khác 162: đi tiếp như cũ
+    ])
+
+
+def tele_switch(d):
+    """Lúc kéo zoom: ống đang mở và ống cần mở khác nhau, một trong hai là ống 2x, thì đổi ống."""
+    return patch_method(d, b"Lcom/android/camera/module/VideoModule;", b"onInterceptZoomingEvent", 164, [
+        (0x5A,
+         "7100501b00000c016e10411b01000a0138013d006e107cc203000a017110377f01000a0138013300"
+         "6e107cc203000a017110c17e01000a01390129006301df58380125005231b4b21302a20032210600"
+         "1302a90033211b005231b4b271105b7e01000a01390113005231b4b271108f7e01000a0139010b00"
+         "5431acb27210eecc01000a01390103000f00",
+         "5231b4b2" "1302a200" "33212500"      # không phải chế độ quay: xuống phần cũ
+         "6e10d5c90300" "0a02" "38021f00"      # đang ghi hình, siêu chống rung...: không đổi ống
+         "7110787d0100" "0a01"                 # v1 = ống cần mở theo mức zoom mới
+         "6e1071c20300" "0a02"                 # v2 = ống đang mở
+         "32211500"
+         "7110ded50100" "0a00" "39000800"      # v1 hoặc v2 là ống 2x
+         "7110ded50200" "0a00" "38000900"
+         "1201" "1222" "6e3024c31302" "1210" "0f00"    # switchCameraLens(false, 2); return true
+         # như cũ: ống ghép của HAL tự chuyển, app không can thiệp
+         "5231b4b2" "7110377f0100" "0a01" "38011600"
+         "5231b4b2" "7110c17e0100" "0a01" "39010e00"
+         "0f00"),
+    ])
+
+
+def tele_pro(d):
+    """Quay chuyên nghiệp: bỏ điều kiện giấu ống 2x khi máy có ống 5x."""
+    return patch_method(d, b"Lcom/android/camera2/compat/theme/common/MiThemeOperationManualInterface;",
+                        b"getComponentManuallyDualLensItems", 282, [(0x78, "321e4100", "")])
+
+
+def seal(d):
+    d = bytearray(d)
     d[12:32] = hashlib.sha1(d[32:]).digest()
     d[8:12] = struct.pack("<I", zlib.adler32(d[12:]))
     return bytes(d)
@@ -161,7 +229,7 @@ def main(src, dst):
         a = bytearray(f.read())
     end = a.rfind(b"PK\5\6")
     count, _, p = struct.unpack_from("<HII", a, end + 10)
-    done = 0
+    done = []
     for _ in range(count):
         flags, method = struct.unpack_from("<HH", a, p + 8)
         csize, usize = struct.unpack_from("<II", a, p + 20)
@@ -173,8 +241,14 @@ def main(src, dst):
             start = lho + 30 + ln + le
             raw = bytes(a[start:start + csize])
             dex = zlib.decompress(raw, -15) if method == 8 else raw
-            new = patch_dex(dex) if CLS in dex else None
-            if new:
+            new = dex
+            for fn in (patch_dex, tele_open, tele_switch, tele_pro):
+                out = fn(new)
+                if out:
+                    new = out
+                    done.append(fn.__name__)
+            if new != dex:
+                new = seal(new)
                 assert len(new) == usize
                 a[start:start + csize] = deflate_exact(new, csize) if method == 8 else new
                 crc = struct.pack("<I", zlib.crc32(new))
@@ -185,10 +259,9 @@ def main(src, dst):
                     a[dd:dd + 4] = crc
                 if a[lho + 14:lho + 18] != b"\0\0\0\0":
                     a[lho + 14:lho + 18] = crc
-                done += 1
         p += 46 + nlen + elen + clen
-    if done != 1:
-        die(f"cần đúng 1 dex có {CLS.decode()}, thấy {done}")
+    if sorted(done) != ["patch_dex", "tele_open", "tele_pro", "tele_switch"]:
+        die(f"cần vá đúng 4 chỗ, đã vá {done}")
     with open(dst, "wb") as f:
         f.write(a)
 
