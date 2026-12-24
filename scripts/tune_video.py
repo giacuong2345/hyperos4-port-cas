@@ -179,6 +179,38 @@ def match(t, lens):
     return len(zones)
 
 
+LUMA = (.2126, .7152, .0722)
+
+
+def matrix(t, lens):
+    """Ma trận màu của ống 5x: bộ mặc định đậm ngang ống chính (khoảng 2,9), bộ dùng cho một số chế độ
+    chỉ 2,2 đến 2,6 nên ảnh nhạt. Nâng bộ nhạt lên cùng mức; tổng mỗi hàng vẫn là 1 nên màu xám không đổi."""
+    if lens != "tele5x":
+        return 0
+    done = set()
+    for i, (name, _, _, _) in t.sym.items():
+        if name not in ("cc13_bps", "cc13_ife"):
+            continue
+        for a in t.under(i, "mod_cc13_cct_data"):
+            _, _, o, size = t.sym[a]
+            if size % 72:
+                raise SystemExit(f"{t.path}: ma trận màu lạ")
+            for p in range(o + 16, o + size, 72):
+                m = t.floats(p, 9)
+                if any(abs(sum(m[r:r + 3]) - 1) > .01 for r in (0, 3, 6)):
+                    raise SystemExit(f"{t.path}: ma trận màu lạ")
+                grey = [sum(LUMA[r] * m[3 * r + c] for r in range(3)) for c in range(3)]
+                depth = math.sqrt(sum((m[j] - grey[j % 3]) ** 2 for j in range(9)))
+                if p in done or not 2 < depth < 2.85:   # dưới 2 là ma trận đơn vị
+                    continue
+                done.add(p)
+                k = 2.9 / depth
+                struct.pack_into("<9f", t.d, p, *(grey[j % 3] + (m[j] - grey[j % 3]) * k for j in range(9)))
+    if not done:
+        raise SystemExit(f"{t.path}: không thấy ma trận màu nhạt")
+    return len(done)
+
+
 def sharpen(t):
     """Chỉ khi đủ sáng: tối mà làm nét thêm thì chỉ thấy nhiễu."""
     done = set()
@@ -302,7 +334,7 @@ def main(folder):
         t = Tuning(path)
         size = len(t.d)
         c, s, e, x = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
-        m = match(t, lens)
+        m, n = match(t, lens), matrix(t, lens)
         if not c or not e or not x or len(t.d) != size:
             raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x})")
         with open(path + ".new", "wb") as f:
@@ -310,7 +342,7 @@ def main(folder):
         os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
         os.replace(path + ".new", path)
         print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng"
-              + (f"; ảnh: {m} bảng màu" if m else ""))
+              + (f"; ảnh: {m} bảng màu, {n} ma trận màu" if m else ""))
 
 
 if __name__ == "__main__":
