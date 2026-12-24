@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Chỉnh màu, độ nét, chống rung, tốc độ màn trập của video và màu ảnh của ống 2x, 5x trong bảng
+"""Chỉnh màu, độ nét, chống rung, tốc độ màn trập của video và ảnh, màu ảnh của ống 2x, 5x trong bảng
 thông số camera của ROM gốc.
 
 Các bảng này do chip ảnh (ISP) và bộ chống rung đọc, nên không thêm việc cho CPU/GPU.
-Mỗi chế độ có bảng riêng. Bảng ảnh chụp chỉ đụng tới ở hai ống tele, để màu gần với ống chính.
+Mỗi chế độ có bảng riêng. Bảng màu của ảnh chỉ đụng tới ở hai ống tele, để gần với ống chính.
 Sửa số tại chỗ, không đổi kích thước tệp. Bố cục khác với dự kiến thì dừng.
 
   tune_video.py <vendor/lib64/camera>
@@ -300,16 +300,23 @@ def steady(t, lens):
     return done
 
 
-# Mức khuếch đại tối đa trong lúc còn giữ màn trập 10 ms, rồi 20 ms.
-SHUTTER = {"main": (32, 96), "ultra_wide": (32, 64), "tele2x": (32, 0), "tele5x": (32, 0), "front": (4, 12)}
+# Mức khuếch đại tối đa trong lúc còn giữ từng nấc màn trập (ms).
+SHUTTER = {"main": {10: 32, 20: 96}, "ultra_wide": {10: 32, 20: 64}, "tele2x": {10: 32}, "tele5x": {10: 32}, "front": {10: 4, 20: 12}}
+# Ảnh chụp (bảng chung của mỗi ống). Ảnh zoom được gộp từ 10 khung nên chịu thêm hạt được; ống 0,5x
+# không gộp và ít lộ nhoè nên đổi ít. Mốc cuối giữ nguyên: chỗ rất tối vẫn sáng như cũ.
+PHOTO = {"main": {10: 16}, "ultra_wide": {20: 10, 30: 18, 40: 34}, "tele2x": {10: 10, 20: 24, 30: 72},
+         "tele5x": {10: 12, 20: 40, 30: 96}, "front": {10: 1.6, 20: 4, 30: 8, 40: 12, 50: 16, 60: 20}}
 
 
 def shutter(t, lens):
-    """Lia máy hoặc đi bộ mà nhoè là do màn trập mở lâu. Thiếu sáng thì tăng khuếch đại trước, mở
-    màn trập sau. Mốc cuối giữ nguyên nên chỗ rất tối vẫn sáng như cũ; 10 ms khớp đèn 50 Hz."""
-    done = set()
+    """Lia máy, đi bộ hoặc người cử động mà nhoè là do màn trập mở lâu. Thiếu sáng thì tăng khuếch đại
+    trước, mở màn trập sau. 10 ms khớp đèn 50 Hz. Trả về số bảng (video, ảnh) đã chỉnh."""
+    done, count = set(), {}
     for name, mode, o, size in list(t.sym.values()):
-        if name != "Arbitration" or t.usecase(mode) != 2:
+        if name != "Arbitration":
+            continue
+        use = t.usecase(mode)
+        if use not in (2, None):
             continue
         tables = [k for (n, k) in (struct.unpack_from("<2Q", t.d, p) for p in range(o, o + size - 15, 8))
                   if 0 < n < 30 and t.sym.get(k, ("",))[0] == "expTables"]
@@ -317,9 +324,11 @@ def shutter(t, lens):
             _, _, o2, size2 = t.sym[table]
             for p in range(o2, o2 + size2 - 15, 8):
                 n, k = struct.unpack_from("<2Q", t.d, p)
-                if not 2 < n < 30 or k in done or t.sym.get(k, ("",))[0] != "expKneeEntries":
+                if not 2 < n < 30 or t.sym.get(k, ("",))[0] != "expKneeEntries":
                     continue
-                done.add(k)
+                if (k, use) in done:
+                    continue
+                done.add((k, use))
                 _, _, c, bytes_ = t.sym[k]
                 if bytes_ != n * 32:
                     raise SystemExit(f"{t.path}: bảng phơi sáng lạ")
@@ -331,10 +340,17 @@ def shutter(t, lens):
                     return math.log(r[0] * r[1] / (rows[0][0] * rows[0][1])) / math.log(1.03)
                 if any(abs(index(r) - r[2]) > .2 for r in rows):
                     raise SystemExit(f"{t.path}: bảng phơi sáng lạ")
-                for time, gain in zip((10_000_000, 20_000_000), SHUTTER[lens]):
-                    at = [i for i in range(1, n - 1) if rows[i][1] == time]
+                # bảng chung mở tới 60 ms trở lên là của chế độ chụp thường; các bảng khác có việc riêng
+                if use is None and rows[-1][1] < 60_000_000:
+                    continue
+                count[use] = count.get(use, 0) + 1
+                for time, gain in (SHUTTER if use else PHOTO)[lens].items():
+                    at = [i for i in range(1, n - 1) if rows[i][1] == time * 1_000_000]
                     if at:
                         rows[at[-1]][0] = max(rows[at[-1]][0], float(gain))
+                if use is None:     # nấc sau không được khuếch đại ít hơn nấc trước
+                    for i in range(1, n):
+                        rows[i][0] = max(rows[i][0], rows[i - 1][0])
                 if any(a[0] > b[0] or index(a) >= index(b) for a, b in zip(rows, rows[1:])):
                     raise SystemExit(f"{t.path}: bảng phơi sáng không tăng dần")
                 for i, r in enumerate(rows):
@@ -342,7 +358,7 @@ def shutter(t, lens):
                         continue
                     struct.pack_into("<f", t.d, c + 32 * i, r[0])
                     struct.pack_into("<f", t.d, c + 32 * i + 24, index(r))
-    return len(done)
+    return count.get(2, 0), count.get(None, 0)
 
 
 def main(folder):
@@ -357,17 +373,17 @@ def main(folder):
             raise SystemExit(f"ống kính lạ: {path}")
         t = Tuning(path)
         size = len(t.d)
-        c, s, e, x = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
+        c, s, e, (x, still) = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
         m, n = match(t, lens), matrix(t, lens)
         remember(t, lens)
-        if not c or not e or not x or len(t.d) != size:
-            raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x})")
+        if not c or not e or not x or not still or len(t.d) != size:
+            raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x}, {still})")
         with open(path + ".new", "wb") as f:
             f.write(t.d)
         os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
         os.replace(path + ".new", path)
-        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng"
-              + (f"; ảnh: {m} bảng màu, {n} ma trận màu" if m else ""))
+        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng; ảnh: {still} bảng phơi sáng"
+              + (f", {m} bảng màu, {n} ma trận màu" if m else ""))
 
 
 if __name__ == "__main__":

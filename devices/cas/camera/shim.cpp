@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include "depth.h"
 #include "enhance.h"
 #include "enhance_gpu.h"
+#include "merge.h"
 #include "skin.h"
 #include "skin_net.h"
 
@@ -159,6 +161,7 @@ extern "C" char engine_mark[] __asm__("_ZN6mialgo14SkinBeautifier6now_msEv");
 #define AT_SET (0x5bd5c - 0x5dd18)
 #define AT_ON (0x5aeec - 0x5dd18)
 #define AT_UPDATE (0x5b460 - 0x5dd18)
+#define AT_STILL (0x9cd9c - 0x5dd18)
 
 static int smooth;     // thanh "Mịn da" của app Camera
 static bool natural;   // "Làm đẹp" đang tắt: không gọi bộ làm đẹp gốc, chỉ chạy phần thêm vào
@@ -178,7 +181,10 @@ EXPORT void mialgo::MiaNodeSkinBeautifier::updateBeautyParams(void *meta) {
     bool &wanted = *((bool *)this + 0x1a18);   // có thanh nào khác 0 không
     natural = !wanted && always();
     if (natural) wanted = true;
-    if (enabled("persist.camera.cas.enhance") && enabled("persist.camera.cas.gpu")) EnhanceWarm();
+    if (enabled("persist.camera.cas.enhance") && enabled("persist.camera.cas.gpu")) {
+        EnhanceWarm();
+        if (enabled("persist.camera.cas.zoom")) MergeWarm();
+    }
 }
 
 EXPORT void mialgo::SkinBeautifier::setUi9_BeautyParamsValue(bool m, int slim, int eye, int skin, int a, int b, int c, int d,
@@ -216,4 +222,41 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, độ mềm %.2f, %.0f + %.0f ms (%s)", out->w, out->h,
         natural ? "mặc định" : "làm đẹp", known, smooth, white, skin * 100, noise, soft, t2 - t, now() - t2, gpu ? "GPU" : "CPU");
     return rc;
+}
+
+// ---------------------------------------------------------------- gộp ảnh khi zoom
+// Từ 2x trở lên app chụp liền 10 ảnh rồi giao cho hàm này (mialgo::SR::process_still).
+struct ZoomRect { void *vt; unsigned w, h, left, top; };
+struct ZoomConfig { const char *name, *path; int camera; };
+using Buffer = mialgo::MiImageBuffer;
+static_assert(offsetof(Buffer, y) == 0x28 && offsetof(Buffer, uv) == 0x30, "");
+extern "C" EXPORT void zoom_still(void *self, Buffer *in, Buffer *out, unsigned n, const ZoomRect *r, unsigned iso, unsigned long exposure,
+                                  const ZoomConfig *cfg, int ten, bool last)
+    __asm__("_ZN6mialgo2SR13process_stillEPNS_13MiImageBufferES2_jN9almalence4RectEjmPK10ConfigInfoib");
+
+extern "C" EXPORT void zoom_still(void *self, Buffer *in, Buffer *out, unsigned n, const ZoomRect *r, unsigned iso, unsigned long exposure,
+                                  const ZoomConfig *cfg, int ten, bool last) {
+    const double t = now();
+    const bool moon = cfg && cfg->name && !strcmp(cfg->name, "moon");
+    if (enabled("persist.camera.cas.zoom") && enabled("persist.camera.cas.gpu") && in && out && r && !ten && !last && !moon && n >= 3 && n <= 16) {
+        MergeJob j{};
+        bool ok = out->y && out->uv && (out->format == 0x23 || out->format == 0x11);
+        for (unsigned k = 0; k < n; k++) {   // mảng gốc, mỗi phần tử 0x50 byte
+            const Buffer &b = *(const Buffer *)((const char *)in + k * 0x50);
+            ok = ok && b.y && b.uv && b.format == out->format && b.w == in->w && b.h == in->h && b.strideY == in->strideY;
+            j.frame[k] = {b.y, b.uv};
+        }
+        j.n = (int)n; j.w = in->w; j.h = in->h; j.ys = j.uvs = in->strideY;
+        j.left = (int)r->left; j.top = (int)r->top; j.cw = (int)r->w; j.ch = (int)r->h;
+        j.oy = out->y; j.ouv = out->uv; j.W = out->w; j.H = out->h; j.oys = j.ouvs = out->strideY;
+        MergeInfo i{};
+        if (ok && MergeBurst(j, &i)) {
+            LOG("zoom: %d/%u ảnh, gốc %d, %dx%d -> %dx%d, ISO %u, nhiễu %.2f, rung %.1f, %.0f ms", i.used, n, i.ref, j.cw, j.ch, j.W, j.H,
+                iso, i.noise, i.shift, now() - t);
+            return;
+        }
+        LOG("zoom: để bộ gốc làm (%u ảnh %dx%d, vùng %d,%d %dx%d)", n, in->w, in->h, j.left, j.top, j.cw, j.ch);
+    }
+    using Fn = void (*)(void *, Buffer *, Buffer *, unsigned, const ZoomRect *, unsigned, unsigned long, const ZoomConfig *, int, bool);
+    ((Fn)(engine_mark + AT_STILL))(self, in, out, n, r, iso, exposure, cfg, ten, last);
 }

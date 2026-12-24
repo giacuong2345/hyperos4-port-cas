@@ -55,7 +55,7 @@ kernel void amount(global const half *det, global half *act, int w) {
 }
 
 kernel void finish(global const uchar *src, global const half *det, global const half *act, global const float *lc,
-                   global const float *keep, constant float *curve, global uchar *out, int ys, int w, int h, int y0,
+                   global const float *keep, constant float *curve, constant float *calm, global uchar *out, int ys, int w, int h, int y0,
                    int q, int W, int H, float lo, float hi, float power) {
     const int x = get_global_id(0), y = y0 + get_global_id(1), k = (y - y0 + PAD) * w;
     const float u = clamp((x + .5f) / q - .5f, 0.f, W - 1.001f), v = clamp((y + .5f) / q - .5f, 0.f, H - 1.001f);
@@ -66,7 +66,8 @@ kernel void finish(global const uchar *src, global const half *det, global const
     float a = 0;
     for (int d = -2; d <= 2; d++) a += vload_half(k + clamp(x + d, 0, w - 1), act);
     a *= .04f;
-    const float gain = power * ss(a, lo, hi) * (1 - .6f * ss(a, 9, 20)) * kp;
+    const float real = ss(a, lo, hi);
+    const float gain = power * real * (1 - .6f * ss(a, 9, 20)) * kp - calm[src[y * ys + x]] * (1 - real);
     const float add = clamp(vload_half(k + x, det) * gain, -14.f, 11.f);
     const int l = max(x - 1, 0), e = min(x + 1, w - 1), row = y * ys;
     const float c = src[row + x], s1 = src[row + l], s2 = src[row + e], s3 = src[max(y - 1, 0) * ys + x], s4 = src[min(y + 1, h - 1) * ys + x];
@@ -75,17 +76,30 @@ kernel void finish(global const uchar *src, global const half *det, global const
     out[y * w + x] = (uchar)clamp(t + .5f, 0.f, 255.f);
 }
 
-kernel void colour(global uchar *uv, global const uchar *luma, global const float *keep, constant float *night,
-                   global const char *table, int uvs, int w, int q, int W, int H, int cb) {
-    const int x = get_global_id(0) * 2, y = get_global_id(1);
-    global uchar *z = uv + y * uvs + x;
-    const float b = z[cb], r = z[1 - cb];
-    const int at = ((int)z[cb] * 256 + z[1 - cb]) * 2;
-    const float2 s = convert_float2(vload2(0, table + at)), d = convert_float2(vload2(0, table + at + 131072));
-    const float2 m = s + (d - s) * night[luma[y * 2 * w + x]];
+kernel void colour(global const uchar *uv, global const uchar *luma, global const float *keep, constant float *night, constant float *calm,
+                   global const char *table, global uchar *out, int uvs, int w, int h, int q, int W, int H, int cb) {
+    const int i = get_global_id(0), x = i * 2, y = get_global_id(1);
+    const uchar L = luma[y * 2 * w + x];
+    float2 c = convert_float2(vload2(0, uv + y * uvs + x));
+    if (cb) c = c.yx;
+    float3 s = (float3)(c, 1);
+    for (int j = -2; j <= 2; j++)
+        for (int n = -2; n <= 2; n++) {
+            if (!j && !n) continue;
+            const int X = clamp(i + n * 2, 0, w / 2 - 1) * 2, V = clamp(y + j * 2, 0, h / 2 - 1);
+            float2 t = convert_float2(vload2(0, uv + V * uvs + X));
+            if (cb) t = t.yx;
+            const float d = (float)luma[V * 2 * w + X] - L;
+            const float a = 1 / (1 + dot(t - c, t - c) * .04f + d * d * .008f);
+            s += (float3)(t, 1) * a * a;
+        }
+    c += (s.xy / s.z - c) * calm[L];
+    const int2 o = convert_int2(c + .5f);
+    const int at = (o.x * 256 + o.y) * 2;
+    const float2 p = convert_float2(vload2(0, table + at)), e = convert_float2(vload2(0, table + at + 131072));
     const float k = keep[min(y * 2 / q, H - 1) * W + min(x / q, W - 1)] / 8, n = ((x * 97 + y * 57) & 255) / 256.f;
-    z[cb] = (uchar)clamp(b + m.x * k + n, 0.f, 255.f);
-    z[1 - cb] = (uchar)clamp(r + m.y * k + n, 0.f, 255.f);
+    c = clamp(c + (p + (e - p) * night[L]) * k + n, 0.f, 255.f);
+    vstore2(convert_uchar2(cb ? c.yx : c), 0, out + y * uvs + x);
 }
 )CL";
 
@@ -153,12 +167,13 @@ bool run(const Gpu &g, const EnhanceJob &j) {
     const size_t N = (size_t)j.W * j.H * 4, strip = (size_t)j.w * (TILE + 2 * PAD) * 2, area = (size_t)j.w * j.h;
     const size_t uvn = (size_t)j.uvs * (j.h / 2 - 1) + j.w;
     Mem m;
-    const cl_mem src = m.make(g.ctx, CL_MEM_READ_ONLY, (size_t)j.ys * (j.h - 1) + j.w, j.y), uv = m.make(g.ctx, CL_MEM_READ_WRITE, uvn, j.uv);
+    const cl_mem src = m.make(g.ctx, CL_MEM_READ_ONLY, (size_t)j.ys * (j.h - 1) + j.w, j.y), uv = m.make(g.ctx, CL_MEM_READ_ONLY, uvn, j.uv), uvo = m.make(g.ctx, CL_MEM_READ_WRITE, uvn);
     const cl_mem lc = m.make(g.ctx, CL_MEM_READ_ONLY, N, j.lc), keep = m.make(g.ctx, CL_MEM_READ_ONLY, N, j.keep);
     const cl_mem curve = m.make(g.ctx, CL_MEM_READ_ONLY, 1024, j.curve), night = m.make(g.ctx, CL_MEM_READ_ONLY, 1024, j.night);
+    const cl_mem calm = m.make(g.ctx, CL_MEM_READ_ONLY, 1024, j.calm), calmC = m.make(g.ctx, CL_MEM_READ_ONLY, 1024, j.calmC);
     const cl_mem table = m.make(g.ctx, CL_MEM_READ_ONLY, 4 * 65536, j.table), out = m.make(g.ctx, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR, area);
     const cl_mem tmp = m.make(g.ctx, CL_MEM_READ_WRITE, strip), det = m.make(g.ctx, CL_MEM_READ_WRITE, strip), act = m.make(g.ctx, CL_MEM_READ_WRITE, strip);
-    if (m.all.size() != 11) return false;
+    if (m.all.size() != 14) return false;
     auto go = [&](cl_kernel k, size_t from, size_t w, size_t h) {
         const size_t o[2] = {0, from}, s[2] = {w, h};
         return !cl.clEnqueueNDRangeKernel(g.queue, k, 2, o, s, nullptr, 0, nullptr, nullptr);
@@ -170,14 +185,16 @@ bool run(const Gpu &g, const EnhanceJob &j) {
         ok = set(g.across, src, tmp, j.ys, j.w, j.h, y0) && go(g.across, 0, w, n + 2 * PAD) &&
              set(g.detail, src, tmp, det, j.ys, j.w, j.h, y0) && go(g.detail, 3, w, n + 2 * PAD - 6) &&
              set(g.amount, det, act, j.w) && go(g.amount, PAD, w, n) &&
-             set(g.finish, src, det, act, lc, keep, curve, out, j.ys, j.w, j.h, y0, j.q, j.W, j.H, j.lo, j.hi, j.power) &&
+             set(g.finish, src, det, act, lc, keep, curve, calm, out, j.ys, j.w, j.h, y0, j.q, j.W, j.H, j.lo, j.hi, j.power) &&
              go(g.finish, 0, w, n) && !cl.clFlush(g.queue);
     }
-    ok = ok && set(g.colour, uv, out, keep, night, table, j.uvs, j.w, j.q, j.W, j.H, j.cb) && go(g.colour, 0, w / 2, j.h / 2);
+    for (int y0 = 0; y0 < j.h / 2 && ok; y0 += TILE)
+        ok = set(g.colour, uv, out, keep, night, calmC, table, uvo, j.uvs, j.w, j.h, j.q, j.W, j.H, j.cb) &&
+             go(g.colour, y0, w / 2, std::min(TILE, j.h / 2 - y0)) && !cl.clFlush(g.queue);
     // Đọc hết ra bản riêng rồi mới ghi vào ảnh: lỗi giữa chừng thì ảnh vẫn nguyên.
     std::vector<uint8_t> y(ok ? area : 0), c(ok ? uvn : 0);
     ok = ok && !cl.clEnqueueReadBuffer(g.queue, out, CL_TRUE, 0, area, y.data(), 0, nullptr, nullptr) &&
-         !cl.clEnqueueReadBuffer(g.queue, uv, CL_TRUE, 0, uvn, c.data(), 0, nullptr, nullptr);
+         !cl.clEnqueueReadBuffer(g.queue, uvo, CL_TRUE, 0, uvn, c.data(), 0, nullptr, nullptr);
     if (cl.clFinish(g.queue) || !ok) return false;
     for (int i = 0; i < j.h; i++) memcpy(j.y + (size_t)i * j.ys, &y[(size_t)i * w], w);
     for (int i = 0; i < j.h / 2; i++) memcpy(j.uv + (size_t)i * j.uvs, &c[(size_t)i * j.uvs], w & ~(size_t)1);
@@ -194,13 +211,13 @@ bool same(const Gpu &g) {
             y[(size_t)j * s + i] = (uint8_t)std::clamp(120 + 70 * std::sin(i * .05 + j * .02) + ((i / 40 + j / 40) & 1) * 45 + (int)(r >> 28) - 8, 0., 255.);
         }
     for (size_t i = 0; i < c.size(); i++) c[i] = (uint8_t)(128 + 60 * std::sin(i * .013));
-    std::vector<float> lc((size_t)W * H), keep(lc.size()), curve(256), night(256);
+    std::vector<float> lc((size_t)W * H), keep(lc.size()), curve(256), night(256), calm(256);
     for (size_t i = 0; i < lc.size(); i++) { lc[i] = 8 * std::sin(i * .01f); keep[i] = .6f + .4f * std::cos(i * .003f); }
-    for (int i = 0; i < 256; i++) { curve[i] = 3 * std::sin(i * .05f); night[i] = i / 255.f; }
+    for (int i = 0; i < 256; i++) { curve[i] = 3 * std::sin(i * .05f); night[i] = i / 255.f; calm[i] = 1 - i / 300.f; }
     std::vector<int8_t> table(4 * 65536);
-    for (size_t i = 0; i < table.size(); i++) table[i] = (int8_t)(i % 251 - 125);
+    for (size_t i = 0; i < table.size(); i++) table[i] = (int8_t)(100 * std::sin((i >> 9) * .05f + (i & 510) * .02f + (i & 1) + (i >> 17)));
     std::vector<uint8_t> y2(y), c2(c);
-    EnhanceJob j{y.data(), s, c.data(), s, w, h, 1, 2, W, H, lc.data(), keep.data(), 1.8f, 5, .9f, curve.data(), night.data(), table.data()};
+    EnhanceJob j{y.data(), s, c.data(), s, w, h, 1, 2, W, H, lc.data(), keep.data(), 1.8f, 5, .9f, curve.data(), night.data(), calm.data(), calm.data(), table.data()};
     if (!run(g, j)) return false;
     j.y = y2.data(); j.uv = c2.data();
     EnhanceCpu(j);

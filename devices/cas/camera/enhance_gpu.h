@@ -9,7 +9,7 @@ struct EnhanceJob {
     int q, W, H;                // bản thu nhỏ
     const float *lc, *keep;     // W*H
     float lo, hi, power;
-    const float *curve, *night; // 256
+    const float *curve, *night, *calm, *calmC; // 256
     const int8_t *table;        // 2*65536 cặp
 };
 

@@ -4,7 +4,7 @@
 patch_engine.py <libmialgoengine.so gốc> <file ra>
 
 - Đổi tên thư viện xoá phông trong danh sách cần nạp (cùng độ dài, thư viện mới tự nạp bản gốc).
-- Đánh dấu bốn hàm làm đẹp là "không có ở đây" trong bảng ký hiệu để lời gọi nối sang thư viện
+- Đánh dấu bốn hàm làm đẹp và hàm gộp ảnh khi zoom là "không có ở đây" trong bảng ký hiệu để lời gọi nối sang thư viện
   mới; mã gốc vẫn nằm nguyên chỗ cũ và được thư viện mới gọi lại.
 """
 import os
@@ -17,7 +17,8 @@ KEEP = {b"_ZN6mialgo14SkinBeautifier6now_msEv": 0x5DD18}
 HOOK = {b"_ZN6mialgo14SkinBeautifier17processYUVArcsoftEPNS_13MiImageBufferES2_": 0x5CD84,
         b"_ZN6mialgo14SkinBeautifier24setUi9_BeautyParamsValueEbiiiiiiiiiiiiiii": 0x5BD5C,
         b"_ZN6mialgo21MiaNodeSkinBeautifier13isNodeEnabledEPv": 0x5AEEC,
-        b"_ZN6mialgo21MiaNodeSkinBeautifier18updateBeautyParamsEPv": 0x5B460}
+        b"_ZN6mialgo21MiaNodeSkinBeautifier18updateBeautyParamsEPv": 0x5B460,
+        b"_ZN6mialgo2SR13process_stillEPNS_13MiImageBufferES2_jN9almalence4RectEjmPK10ConfigInfoib": 0x9CD9C}
 
 
 def die(msg):
@@ -51,7 +52,7 @@ def main():
         if name in HOOK:
             struct.pack_into("<IBBHQQ", d, o, struct.unpack_from("<I", d, o)[0], info, other, 0, 0, 0)
     if seen != {**KEEP, **HOOK}.keys():
-        die("bộ camera thiếu hàm làm đẹp đã biết")
+        die("bộ camera thiếu hàm đã biết")
     with open(f"{sys.argv[2]}.tmp", "wb") as f:
         f.write(d)
     os.replace(f"{sys.argv[2]}.tmp", sys.argv[2])
