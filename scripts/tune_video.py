@@ -184,16 +184,11 @@ def match(t, lens):
 LUMA = (.2126, .7152, .0722)
 
 
-RED = {"tele2x": 1.05, "tele5x": 1.07}
-
-
 def matrix(t, lens):
-    """Ma trận màu của hai ống tele.
-    Ống 5x: bộ mặc định đậm ngang ống chính (khoảng 2,9), bộ dùng cho một số chế độ chỉ 2,2 đến 2,6
-    nên ảnh nhạt; nâng lên cùng mức, tổng mỗi hàng vẫn là 1 nên màu xám không đổi.
-    Cả hai: đo trên mặt bàn trắng thì thiếu đỏ 7% (2x) và 10% (5x) so với 1x, nên trắng ngả xanh.
-    Bù khoảng 2/3 mức đó; vùng đèn vàng (dưới 3500 K) chưa đo nên giữ nguyên."""
-    if lens not in RED:
+    """Ma trận màu của ống 5x: bộ mặc định đậm ngang ống chính (khoảng 2,9), bộ dùng cho một số chế độ chỉ 2,2 đến 2,6
+    nên ảnh nhạt; nâng lên cùng mức, tổng mỗi hàng vẫn là 1 nên màu xám không đổi. Màu trắng lệch giữa
+    các ống không bù ở đây: độ lệch đổi theo cảnh, đã có remember() lo."""
+    if lens != "tele5x":
         return 0
     done = set()
     for i, (name, _, _, _) in t.sym.items():
@@ -203,8 +198,7 @@ def matrix(t, lens):
             _, _, o, size = t.sym[a]
             if size % 72:
                 raise SystemExit(f"{t.path}: ma trận màu lạ")
-            for z in range(o, o + size, 72):
-                p = z + 16
+            for p in range(o + 16, o + size, 72):
                 if p in done:
                     continue
                 m = list(t.floats(p, 9))
@@ -215,11 +209,8 @@ def matrix(t, lens):
                 if depth < 2:       # ma trận đơn vị
                     continue
                 done.add(p)
-                if lens == "tele5x":
-                    k = max(2.9 / depth, 1)
-                    m = [grey[j % 3] + (m[j] - grey[j % 3]) * k for j in range(9)]
-                if t.floats(z + 8, 1)[0] > 3500:
-                    m[:3] = [x * RED[lens] for x in m[:3]]
+                k = max(2.9 / depth, 1)
+                m = [grey[j % 3] + (m[j] - grey[j % 3]) * k for j in range(9)]
                 struct.pack_into("<9f", t.d, p, *m)
     if not done:
         raise SystemExit(f"{t.path}: không thấy ma trận màu")
@@ -227,9 +218,9 @@ def matrix(t, lens):
 
 
 def remember(t, lens):
-    """Đánh dấu ống 5x cho đoạn nhớ màu trắng (devices/cas/camera/white.c). Ô 28 của dualcamSyncV1 là
+    """Đánh dấu ống 2x và 5x cho đoạn nhớ màu trắng (devices/cas/camera/white.c). Ô 28 của dualcamSyncV1 là
     kiểu ra của ống phụ, chỉ được đọc khi ô 27 (bật kiểu trộn) khác 0; ở cas ô 27 luôn là 0."""
-    if lens != "tele5x":
+    if lens not in ("tele2x", "tele5x"):
         return 0
     n = 0
     for name, _, o, size in t.sym.values():

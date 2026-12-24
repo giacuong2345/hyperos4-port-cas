@@ -1,8 +1,8 @@
-/* Ống 5x nhớ màu trắng của ống trước đó.
+/* Ống 2x và 5x nhớ màu trắng của ống trước đó.
  *
- * Khung hình 5x hẹp, gặp cảnh toàn một màu thì cân bằng trắng tự đoán sai. Lúc chuyển ống, 5x có vài
+ * Khung hình hẹp gặp cảnh toàn một màu thì cân bằng trắng tự đoán sai. Lúc chuyển ống, ống mới có vài
  * khung đi theo ống đang dùng và nhận màu trắng đã quy đổi sang cảm biến của nó; đoạn này giữ lại giá
- * trị đó. Khi màu 5x tự đo đổi rõ (lia sang cảnh khác, đổi đèn) thì trả dần về giá trị tự đo.
+ * trị đó. Khi màu tự đo đổi rõ (lia sang cảnh khác, đổi đèn) thì trả dần về giá trị tự đo.
  *
  * Mã rời, đặt vào chỗ trống cuối .text của com.qti.stats.awb.so (patch_white.py), chạy thay hàm
  * GetDualcamOutput. Không gọi thư viện ngoài, không có dữ liệu riêng ngoài vùng trống của .bss. */
@@ -38,7 +38,7 @@ static inline int sane(const float *v) {
 __attribute__((section(".text.hook"))) int hook(u8 *self, float *out) {
     int result = original(self, out);
     const u8 *tuning = *(const u8 *const *)(self + 0x100);
-    /* tune_video.py đánh dấu ống 5x ở ô chỉ dùng khi bật kiểu trộn cho ống phụ (đang tắt) */
+    /* tune_video.py đánh dấu ống 2x và 5x ở ô chỉ dùng khi bật kiểu trộn cho ống phụ (đang tắt) */
     if (result || !tuning || INT(tuning, 0x98) || INT(tuning, 0x9c) != 5 || !sane(out)) return result;
 
     u64 t = ticks(), hz = rate();
