@@ -1,0 +1,6 @@
+id=cas_turnip
+name=Turnip cho Mi 10 Ultra
+version=26.3.3-cas1
+versionCode=1
+author=Mesa / hyperos4-port-cas
+description=Driver Vulkan mã nguồn mở cho Adreno 650, chỉnh cho Mi 10 Ultra và HyperOS 4. Tự tắt nếu máy không khởi động xong.

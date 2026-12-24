@@ -1,0 +1,629 @@
+diff --git a/src/freedreno/fdl/fd6_format_table.c b/src/freedreno/fdl/fd6_format_table.c
+index 28644f9..b57d1cc 100644
+--- a/src/freedreno/fdl/fd6_format_table.c
++++ b/src/freedreno/fdl/fd6_format_table.c
+@@ -386,6 +386,7 @@ static const struct fd6_format formats[PIPE_FORMAT_COUNT] = {
+    _T_(R8_G8B8_420_UNORM, R8_G8B8_2PLANE_420_UNORM, WZYX), /* Gallium NV12 */
+    _T_(G8_B8R8_420_UNORM, R8_G8B8_2PLANE_420_UNORM, WZYX), /* Vulkan NV12 */
+    _T_(G8_B8_R8_420_UNORM, R8_G8_B8_3PLANE_420_UNORM, WZYX),
++   _T_(X6G10_X6B10X6R10_420_UNORM, P010, WZYX), /* Vulkan P010 */
+ };
+ /* clang-format on */
+ 
+diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
+index 19c38a2..64d6985 100644
+--- a/src/freedreno/fdl/fd6_layout.c
++++ b/src/freedreno/fdl/fd6_layout.c
+@@ -34,6 +34,12 @@ fdl6_get_ubwc_blockwidth(const struct fdl_layout *layout,
+       {  0, 0 }, /* cpp = 128 */
+    };
+ 
++   if (layout->tp10) {
++      *blockwidth = layout->plane == 0 ? 48 : 24;
++      *blockheight = 4;
++      return;
++   }
++
+    unsigned num_planes = util_format_get_num_planes(layout->format);
+ 
+    /* special case for r8g8 and UV plane (plane 1) of 2-plane YUV formats */
+@@ -124,6 +130,7 @@ fdl6_layout_image(struct fdl_layout *layout, const struct fd_dev_info *info,
+    layout->ubwc = params->ubwc;
+    layout->tile_mode = params->tile_mode;
+    layout->plane = params->plane;
++   layout->tp10 = params->tp10;
+    uint32_t sparse_blocksize = 65536;
+ 
+    if (!util_is_power_of_two_or_zero(layout->cpp)) {
+diff --git a/src/freedreno/fdl/fd6_view.cc b/src/freedreno/fdl/fd6_view.cc
+index 03b0d4d..c54eb11 100644
+--- a/src/freedreno/fdl/fd6_view.cc
++++ b/src/freedreno/fdl/fd6_view.cc
+@@ -44,6 +44,7 @@ fdl6_format_swiz(enum pipe_format format, bool has_z24uint_s8uint,
+    case PIPE_FORMAT_G8B8_G8R8_UNORM:
+    case PIPE_FORMAT_B8G8_R8G8_UNORM:
+    case PIPE_FORMAT_G8_B8R8_420_UNORM:
++   case PIPE_FORMAT_X6G10_X6B10X6R10_420_UNORM:
+    case PIPE_FORMAT_G8_B8_R8_420_UNORM:
+       /* These formats are currently only used for Vulkan, and border colors
+        * aren't allowed on these formats in Vulkan because, from the
+@@ -245,6 +246,10 @@ fdl6_view_init(struct fdl6_view *view, const struct fdl_layout **layouts,
+       texture_format = FMT6_R8_G8B8_2PLANE_420_UNORM;
+    }
+ 
++   /* 10 bit video is only ever compressed as TP10, never as P010. */
++   if (ubwc_enabled && multi_plane && layout->tp10)
++      texture_format = FMT6_TP10;
++
+    bool is_d24s8 = (args->format == PIPE_FORMAT_Z24_UNORM_S8_UINT ||
+                     args->format == PIPE_FORMAT_Z24X8_UNORM ||
+                     args->format == PIPE_FORMAT_X24S8_UINT);
+diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
+index da66c6f..97ac329 100644
+--- a/src/freedreno/fdl/freedreno_layout.h
++++ b/src/freedreno/fdl/freedreno_layout.h
+@@ -113,6 +113,9 @@ struct fdl_image_params {
+    bool force_disable_linear_fallback;
+ 
+    uint32_t plane;
++
++   /* Compressed 10 bit video (TP10), described as P010 with UBWC. */
++   bool tp10 : 1;
+ };
+ 
+ /**
+@@ -177,6 +180,9 @@ struct fdl_layout {
+    uint32_t base_align; /* Alignment of the base address, in bytes. */
+    uint8_t pitchalign;  /* log2(pitchalign) */
+    uint32_t plane;
++
++   /* Compressed 10 bit video (TP10), described as P010 with UBWC. */
++   bool tp10 : 1;
+ };
+ 
+ static inline uint32_t
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index 6ef1b78..0f7ff34 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -801,6 +801,8 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+             VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT,
+          .force_disable_linear_fallback = force_disable_linear_fallback,
+          .plane = i,
++         .tp10 = force_ubwc && image->vk.format ==
++            VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16,
+       };
+ 
+       if (!fdl6_layout_image(layout, &device->physical_device->dev_info,
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 5ff28b1..15175fa 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -50,10 +50,19 @@ safe_ioctl(int fd, unsigned long request, void *arg)
+ static int
+ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+ {
++   /* The kernel has 16 priorities and maps each group of four to a ring.
++    * 0 means unset, which becomes 8 (medium).
++    */
++   static const uint32_t priorities[] = { 1, 4, 8, 12 };
++   const uint32_t priority =
++      queue->type == TU_QUEUE_SPARSE ? 0 : priorities[MIN2(queue->priority, 3)];
++
+    struct kgsl_drawctxt_create req = {
+       .flags = KGSL_CONTEXT_SAVE_GMEM |
+               KGSL_CONTEXT_NO_GMEM_ALLOC |
+-              KGSL_CONTEXT_PREAMBLE,
++              KGSL_CONTEXT_PREAMBLE |
++              (priority << KGSL_CONTEXT_PRIORITY_SHIFT) |
++              (KGSL_CONTEXT_TYPE_VK << KGSL_CONTEXT_TYPE_SHIFT),
+    };
+ 
+    int ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
+@@ -1977,7 +1986,7 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+ 
+    device->has_raytracing = tu_kgsl_get_raytracing(fd);
+ 
+-   device->submitqueue_priority_count = 1;
++   device->submitqueue_priority_count = 4;
+    
+    device->timeline_type = vk_sync_timeline_get_type(&vk_kgsl_sync_type);
+ 
+diff --git a/src/util/u_gralloc/meson.build b/src/util/u_gralloc/meson.build
+index 991e02f..b52ca2f 100644
+--- a/src/util/u_gralloc/meson.build
++++ b/src/util/u_gralloc/meson.build
+@@ -15,6 +15,7 @@ files_u_gralloc = files(
+   'u_gralloc_cros_api.c',
+   'u_gralloc_libdrm.c',
+   'u_gralloc_qcom.c',
++  'u_gralloc_kona.c',
+ )
+ 
+ if dep_android_ui.found()
+diff --git a/src/util/u_gralloc/u_gralloc.c b/src/util/u_gralloc/u_gralloc.c
+index 960986f..35ab6bf 100644
+--- a/src/util/u_gralloc/u_gralloc.c
++++ b/src/util/u_gralloc/u_gralloc.c
+@@ -23,6 +23,8 @@ static const struct u_grallocs {
+    enum u_gralloc_type type;
+    struct u_gralloc *(*create)();
+ } u_grallocs[] = {
++   /* This build only targets kona, whose handle layout is known. */
++   {.type = U_GRALLOC_TYPE_KONA, .create = u_gralloc_kona_create},
+    /* Prefer the CrOS API as it is significantly faster than IMapper4 */
+    {.type = U_GRALLOC_TYPE_CROS, .create = u_gralloc_cros_api_create},
+ #ifdef USE_IMAPPER4_METADATA_API
+diff --git a/src/util/u_gralloc/u_gralloc.h b/src/util/u_gralloc/u_gralloc.h
+index 2b93db1..bd8e10e 100644
+--- a/src/util/u_gralloc/u_gralloc.h
++++ b/src/util/u_gralloc/u_gralloc.h
+@@ -56,6 +56,7 @@ enum u_gralloc_type {
+    U_GRALLOC_TYPE_GRALLOC4,
+    U_GRALLOC_TYPE_CROS,
+    U_GRALLOC_TYPE_LIBDRM,
++   U_GRALLOC_TYPE_KONA,
+    U_GRALLOC_TYPE_QCOM,
+    U_GRALLOC_TYPE_FALLBACK,
+    U_GRALLOC_TYPE_COUNT,
+diff --git a/src/util/u_gralloc/u_gralloc_internal.h b/src/util/u_gralloc/u_gralloc_internal.h
+index 8097560..1ab4da8 100644
+--- a/src/util/u_gralloc/u_gralloc_internal.h
++++ b/src/util/u_gralloc/u_gralloc_internal.h
+@@ -35,6 +35,7 @@ extern struct u_gralloc *u_gralloc_cros_api_create(void);
+ #ifdef USE_IMAPPER4_METADATA_API
+ extern struct u_gralloc *u_gralloc_imapper_api_create(void);
+ #endif
++extern struct u_gralloc *u_gralloc_kona_create(void);
+ extern struct u_gralloc *u_gralloc_qcom_create(void);
+ extern struct u_gralloc *u_gralloc_libdrm_create(void);
+ extern struct u_gralloc *u_gralloc_fallback_create(void);
+diff --git a/src/util/u_gralloc/u_gralloc_kona.c b/src/util/u_gralloc/u_gralloc_kona.c
+new file mode 100644
+index 0000000..c57f720
+--- /dev/null
++++ b/src/util/u_gralloc/u_gralloc_kona.c
+@@ -0,0 +1,295 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * Buffer layouts of the Qualcomm display allocator on kona (SM8250).
++ *
++ * The handle layout is fixed on this vendor, so RGB buffers are described
++ * without loading anything. YUV layouts come from the allocator's own helper
++ * library, which also knows the Venus and UBWC formats that lock_ycbcr
++ * refuses to describe.
++ */
++
++#include <dlfcn.h>
++#include <errno.h>
++#include <hardware/gralloc.h>
++#include <string.h>
++
++#include "drm-uapi/drm_fourcc.h"
++#include "util/log.h"
++#include "util/macros.h"
++#include "util/u_math.h"
++#include "util/u_memory.h"
++
++#include "u_gralloc_internal.h"
++
++/* private_handle_t, from the first integer after the native_handle_t header */
++enum {
++   KONA_NUM_FDS = 2,
++   KONA_MAGIC = KONA_NUM_FDS,
++   KONA_FLAGS,
++   KONA_WIDTH,
++   KONA_HEIGHT,
++   KONA_UNALIGNED_WIDTH,
++   KONA_UNALIGNED_HEIGHT,
++   KONA_FORMAT,
++};
++#define KONA_MAGIC_VALUE 0x676d736d /* 'gmsm' */
++#define KONA_FLAG_UBWC   0x08000000
++
++#define KONA_NV12_ENCODEABLE 0x102
++#define KONA_NV12            0x109
++#define KONA_NV21            0x11
++#define KONA_NV21_ZSL        0x113
++#define KONA_NV21_VENUS      0x114
++#define KONA_NV21_ENCODEABLE 0x7fa30c00
++#define KONA_NV21_ADRENO     0x7fa30c01
++#define KONA_NV12_VENUS      0x7fa30c04
++#define KONA_NV12_UBWC       0x7fa30c06
++#define KONA_P010            0x36
++#define KONA_P010_VENUS      0x7fa30c0a
++#define KONA_TP10_UBWC       0x7fa30c09
++#define KONA_YV12            0x32315659
++
++/* DispFetchParamType */
++#define META_COLOR         0x0002
++#define META_INTERLACED    0x0004
++#define META_COLOR_SPACE   0x0200
++#define META_LINEAR_FORMAT 0x1000
++
++struct kona_gralloc {
++   struct u_gralloc base;
++   int (*get_yuv)(const native_handle_t *hnd, struct android_ycbcr *ycbcr);
++   int (*get_meta)(const native_handle_t *hnd, int type, void *out);
++};
++
++static bool
++is_kona_handle(const native_handle_t *h)
++{
++   return h && h->numFds == KONA_NUM_FDS && h->numInts > KONA_FORMAT - KONA_NUM_FDS &&
++          (uint32_t)h->data[KONA_MAGIC] == KONA_MAGIC_VALUE;
++}
++
++static uint32_t
++kona_yuv_fourcc(int format)
++{
++   switch (format) {
++   case KONA_NV12:
++   case KONA_NV12_ENCODEABLE:
++   case KONA_NV12_VENUS:
++   case KONA_NV12_UBWC:
++      return DRM_FORMAT_NV12;
++   case KONA_NV21:
++   case KONA_NV21_ZSL:
++   case KONA_NV21_VENUS:
++   case KONA_NV21_ENCODEABLE:
++   case KONA_NV21_ADRENO:
++      return DRM_FORMAT_NV21;
++   case KONA_P010:
++   case KONA_P010_VENUS:
++   case KONA_TP10_UBWC:
++      return DRM_FORMAT_P010;
++   case KONA_YV12:
++      return DRM_FORMAT_YVU420;
++   default:
++      return 0;
++   }
++}
++
++/* Size of the meta data of one plane made of bw x bh blocks. */
++static uint32_t
++kona_meta_size(uint32_t width, uint32_t height, uint32_t bw, uint32_t bh)
++{
++   return align(align(DIV_ROUND_UP(width, bw), 64) *
++                align(DIV_ROUND_UP(height, bh), 16), 4096);
++}
++
++static int
++kona_get_yuv(struct kona_gralloc *gr, const native_handle_t *h,
++             struct u_gralloc_buffer_basic_info *out)
++{
++   /* The second entry is only used by interlaced buffers. */
++   struct android_ycbcr ycbcr[2];
++   int format = h->data[KONA_FORMAT], value = 0;
++   bool ubwc = format == KONA_NV12_UBWC || format == KONA_TP10_UBWC ||
++               (h->data[KONA_FLAGS] & KONA_FLAG_UBWC);
++
++   if (!gr->get_yuv || !gr->get_meta)
++      return -ENOSYS;
++
++   if (gr->get_meta(h, META_INTERLACED, &value) == 0 && value) {
++      mesa_logw("kona gralloc: interlaced buffers aren't supported");
++      return -EINVAL;
++   }
++
++   /* The producer may have written a compressed buffer linearly. */
++   value = 0;
++   if (gr->get_meta(h, META_LINEAR_FORMAT, &value) == 0 && value) {
++      format = value;
++      ubwc = false;
++   }
++
++   out->drm_fourcc = kona_yuv_fourcc(format);
++   if (!out->drm_fourcc || (ubwc && out->drm_fourcc != DRM_FORMAT_NV12 &&
++                            format != KONA_TP10_UBWC)) {
++      mesa_logw("kona gralloc: unsupported YUV format 0x%x", format);
++      return -EINVAL;
++   }
++
++   memset(ycbcr, 0, sizeof(ycbcr));
++   if (gr->get_yuv(h, ycbcr)) {
++      mesa_logw("kona gralloc: no plane layout for format 0x%x", format);
++      return -EINVAL;
++   }
++
++   /* The planes are given as pointers, relative to where (and whether) the
++    * buffer is mapped in this process.
++    */
++   const uintptr_t y = (uintptr_t)ycbcr[0].y;
++   const uintptr_t cb = (uintptr_t)ycbcr[0].cb, cr = (uintptr_t)ycbcr[0].cr;
++   const uint32_t height = h->data[KONA_HEIGHT];
++   const uint32_t uheight = h->data[KONA_UNALIGNED_HEIGHT];
++   const uint32_t uwidth = h->data[KONA_UNALIGNED_WIDTH];
++   uint32_t first = MIN2(cb, cr) - y, second = MAX2(cb, cr) - y;
++
++   out->fds[0] = out->fds[1] = out->fds[2] = h->data[0];
++   out->strides[0] = ycbcr[0].ystride;
++   out->strides[1] = out->strides[2] = ycbcr[0].cstride;
++   out->modifier = DRM_FORMAT_MOD_LINEAR;
++   out->num_planes = 2;
++
++   if (ubwc) {
++      /* Y meta, Y, UV meta, UV. Each plane starts at its meta data here,
++       * the helper returns where the pixels start.
++       */
++      const bool tp10 = format == KONA_TP10_UBWC;
++      const uint32_t bw = tp10 ? 48 : 32, bh = tp10 ? 4 : 8;
++      const uint32_t y_meta = kona_meta_size(uwidth, uheight, bw, bh);
++      const uint32_t uv_meta = kona_meta_size(DIV_ROUND_UP(uwidth, 2),
++                                              DIV_ROUND_UP(uheight, 2), bw / 2, bh);
++
++      out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
++      out->offsets[0] = 0;
++      out->offsets[1] = y_meta + first - uv_meta;
++   } else {
++      out->offsets[0] = 0;
++      out->offsets[1] = first;
++      if (out->drm_fourcc == DRM_FORMAT_YVU420) {
++         out->num_planes = 3;
++         out->offsets[2] = second;
++      }
++   }
++
++   if (!first || first < (uint64_t)out->strides[0] * MIN2(height, uheight)) {
++      mesa_logw("kona gralloc: unexpected plane layout for format 0x%x", format);
++      return -EINVAL;
++   }
++
++   return 0;
++}
++
++static int
++kona_get_buffer_info(struct u_gralloc *gralloc,
++                     struct u_gralloc_buffer_handle *hnd,
++                     struct u_gralloc_buffer_basic_info *out)
++{
++   const native_handle_t *h = hnd->handle;
++
++   if (!is_kona_handle(h)) {
++      mesa_logw("kona gralloc: unknown buffer handle");
++      return -EINVAL;
++   }
++
++   /* IMPLEMENTATION_DEFINED and YCbCr_420_888 are resolved by the allocator */
++   const int format = h->data[KONA_FORMAT];
++   if (kona_yuv_fourcc(format))
++      return kona_get_yuv((struct kona_gralloc *)gralloc, h, out);
++
++   const int fourcc = get_fourcc_from_hal_format(format);
++   const int bpp = get_hal_format_bpp(format);
++   if (fourcc == -1 || !bpp) {
++      mesa_logw("kona gralloc: unsupported format 0x%x", format);
++      return -EINVAL;
++   }
++
++   out->drm_fourcc = fourcc;
++   out->modifier = (h->data[KONA_FLAGS] & KONA_FLAG_UBWC)
++                      ? DRM_FORMAT_MOD_QCOM_COMPRESSED
++                      : DRM_FORMAT_MOD_LINEAR;
++   out->num_planes = 1;
++   out->fds[0] = h->data[0];
++   out->strides[0] = (hnd->pixel_stride ? hnd->pixel_stride : h->data[KONA_WIDTH]) * bpp;
++
++   return 0;
++}
++
++static int
++kona_get_color_info(struct u_gralloc *gralloc,
++                    struct u_gralloc_buffer_handle *hnd,
++                    struct u_gralloc_buffer_color_info *out)
++{
++   struct kona_gralloc *gr = (struct kona_gralloc *)gralloc;
++   /* ColorMetaData starts with primaries, range, transfer and matrix. */
++   int32_t meta[1024] = {0};
++
++   *out = (struct u_gralloc_buffer_color_info){
++      .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,
++      .sample_range = __DRI_YUV_NARROW_RANGE,
++      .horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5,
++      .vertical_siting = __DRI_YUV_CHROMA_SITING_0_5,
++   };
++
++   if (!is_kona_handle(hnd->handle) || !gr->get_meta)
++      return 0;
++
++   if (gr->get_meta(hnd->handle, META_COLOR, meta) == 0) {
++      /* Same rule as the allocator itself: the primaries decide. */
++      if (meta[0] == 1)
++         out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC709;
++      else if (meta[0] == 9)
++         out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC2020;
++      if (meta[1] == 1)
++         out->sample_range = __DRI_YUV_FULL_RANGE;
++   } else if (gr->get_meta(hnd->handle, META_COLOR_SPACE, meta) == 0) {
++      /* 601, 601 full, 709, 709 full, 2020, 2020 full */
++      if (meta[0] >= 4)
++         out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC2020;
++      else if (meta[0] >= 2)
++         out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC709;
++      if (meta[0] & 1)
++         out->sample_range = __DRI_YUV_FULL_RANGE;
++   }
++
++   return 0;
++}
++
++static int
++kona_destroy(struct u_gralloc *gralloc)
++{
++   FREE(gralloc);
++   return 0;
++}
++
++struct u_gralloc *
++u_gralloc_kona_create(void)
++{
++   /* The helpers stay loaded for the lifetime of the process. */
++   void *utils = dlopen("libgrallocutils.so", RTLD_NOW | RTLD_LOCAL);
++   void *meta = dlopen("libqdMetaData.so", RTLD_NOW | RTLD_LOCAL);
++
++   struct kona_gralloc *gr = CALLOC_STRUCT(kona_gralloc);
++   if (!gr)
++      return NULL;
++
++   if (utils)
++      gr->get_yuv = dlsym(utils, "_ZN7gralloc15GetYUVPlaneInfoEPK16private_handle_tP13android_ycbcr");
++   if (meta)
++      gr->get_meta = dlsym(meta, "getMetaData");
++   if (!gr->get_yuv || !gr->get_meta)
++      mesa_logw("kona gralloc: no helper library, video buffers won't be supported");
++
++   gr->base.ops.get_buffer_basic_info = kona_get_buffer_info;
++   gr->base.ops.get_buffer_color_info = kona_get_color_info;
++   gr->base.ops.destroy = kona_destroy;
++
++   return &gr->base;
++}
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index 08ba58d..39143b6 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -54,6 +54,9 @@
+ 
+ #include <unistd.h>
+ 
++/* GRALLOC_USAGE_PRIVATE_ALLOC_UBWC, AHARDWAREBUFFER_USAGE_VENDOR_0 */
++#define KONA_USAGE_ALLOC_UBWC (1ull << 28)
++
+ static struct u_gralloc *_gralloc;
+ 
+ static void
+@@ -659,6 +662,13 @@ vk_common_GetSwapchainGrallocUsage2ANDROID(
+    if (gralloc_usage & GRALLOC_USAGE_HW_TEXTURE)
+       *grallocConsumerUsage |= GRALLOC1_CONSUMER_USAGE_GPU_TEXTURE;
+ 
++   /* Ask the allocator for a compressed (UBWC) buffer like Qualcomm's own
++    * driver does. The allocator ignores it for formats without compression.
++    */
++   if ((*grallocProducerUsage & GRALLOC1_PRODUCER_USAGE_GPU_RENDER_TARGET) &&
++       !(imageUsage & VK_IMAGE_USAGE_STORAGE_BIT))
++      *grallocProducerUsage |= KONA_USAGE_ALLOC_UBWC;
++
+    /* for front buffer rendering */
+    if (swapchainImageUsage & VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_ANDROID)
+       *grallocProducerUsage |= vk_android_get_front_buffer_usage();
+@@ -913,6 +923,9 @@ vk_image_info_to_ahb_usage(VkFormat vk_format,
+ 
+    if (force_linear)
+       ahb_usage |= AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;
++   else if (!(vk_usage & (VK_IMAGE_USAGE_STORAGE_BIT |
++                          VK_IMAGE_USAGE_HOST_TRANSFER_BIT_EXT)))
++      ahb_usage |= KONA_USAGE_ALLOC_UBWC;
+ 
+    return ahb_usage;
+ }
+@@ -1079,6 +1092,7 @@ get_ahb_buffer_format_properties2(
+    p->format = vk_ahb_format_to_image_format(desc.format);
+ 
+    VkFormat external_format = p->format;
++   uint64_t external_flags = 0;
+ 
+    if (p->format != VK_FORMAT_UNDEFINED)
+       goto finish;
+@@ -1113,6 +1127,12 @@ get_ahb_buffer_format_properties2(
+       /* Assuming that U and V planes are swapped earlier */
+       external_format = VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
+       break;
++   case DRM_FORMAT_NV21:
++      /* The conversion ignores the components of external formats, so the
++       * order of the chroma channels has to be part of the format.
++       */
++      external_flags = VK_ANDROID_EXTERNAL_FORMAT_SWAP_UV;
++      __attribute__((fallthrough));
+    case DRM_FORMAT_NV12:
+       external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+       break;
+@@ -1122,6 +1142,7 @@ get_ahb_buffer_format_properties2(
+    case DRM_FORMAT_P210:
+       external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_422_UNORM_3PACK16;
+       break;
++   case DRM_FORMAT_ABGR8888:
+    case DRM_FORMAT_XBGR8888:
+       /* This can be resolved from IMPLEMENTATION_DEFINED AHB format */
+       external_format = VK_FORMAT_R8G8B8A8_UNORM;
+@@ -1170,7 +1191,7 @@ finish:
+       (VkPhysicalDevice)device->physical, external_format, &format_properties);
+ 
+    p->formatFeatures = format_properties.formatProperties.optimalTilingFeatures;
+-   p->externalFormat = external_format;
++   p->externalFormat = external_format | external_flags;
+ 
+    /* From vkGetAndroidHardwareBufferPropertiesANDROID spec:
+     * "The formatFeatures member *must* include
+@@ -1240,7 +1261,7 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
+    if (format_resolve) {
+       assert(format_prop2->externalFormat != VK_FORMAT_UNDEFINED);
+       format_resolve->colorAttachmentFormat =
+-         vk_external_format_to_efr_format((VkFormat)format_prop2->externalFormat);
++         vk_external_format_to_efr_format((VkFormat)(uint32_t)format_prop2->externalFormat);
+ 
+       if (format_resolve->colorAttachmentFormat != VK_FORMAT_UNDEFINED) {
+          format_prop2->formatFeatures |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT;
+@@ -1377,7 +1398,15 @@ vk_android_get_external_format(const void *pnext)
+ {
+    const VkExternalFormatANDROID *info =
+       vk_find_struct_const(pnext, EXTERNAL_FORMAT_ANDROID);
+-   return info ? (VkFormat)info->externalFormat : VK_FORMAT_UNDEFINED;
++   return info ? (VkFormat)(uint32_t)info->externalFormat : VK_FORMAT_UNDEFINED;
++}
++
++bool
++vk_android_external_format_swaps_uv(const void *pnext)
++{
++   const VkExternalFormatANDROID *info =
++      vk_find_struct_const(pnext, EXTERNAL_FORMAT_ANDROID);
++   return info && (info->externalFormat & VK_ANDROID_EXTERNAL_FORMAT_SWAP_UV);
+ }
+ 
+ static bool
+diff --git a/src/vulkan/runtime/vk_android.h b/src/vulkan/runtime/vk_android.h
+index dd42c22..601e60c 100644
+--- a/src/vulkan/runtime/vk_android.h
++++ b/src/vulkan/runtime/vk_android.h
+@@ -136,8 +136,13 @@ void vk_android_get_ahb_buffer_properties(
+ bool vk_android_rp_attachment_has_external_format(
+    const VkAttachmentDescription2 *desc);
+ 
++/* Set in VkExternalFormatANDROID::externalFormat, above the VkFormat. */
++#define VK_ANDROID_EXTERNAL_FORMAT_SWAP_UV (1ull << 32)
++
+ VkFormat vk_android_get_external_format(const void *pnext);
+ 
++bool vk_android_external_format_swaps_uv(const void *pnext);
++
+ bool vk_android_is_efr_rp(struct vk_device *device,
+                           const VkRenderPassCreateInfo2 *info);
+ 
+@@ -253,6 +258,12 @@ vk_android_get_external_format(const void *pnext)
+    return VK_FORMAT_UNDEFINED;
+ }
+ 
++static inline bool
++vk_android_external_format_swaps_uv(const void *pnext)
++{
++   return false;
++}
++
+ static inline bool
+ vk_android_is_efr_rp(struct vk_device *device,
+                      const VkRenderPassCreateInfo2 *info)
+diff --git a/src/vulkan/runtime/vk_ycbcr_conversion.c b/src/vulkan/runtime/vk_ycbcr_conversion.c
+index f754a4d..010a17a 100644
+--- a/src/vulkan/runtime/vk_ycbcr_conversion.c
++++ b/src/vulkan/runtime/vk_ycbcr_conversion.c
+@@ -58,6 +58,10 @@ vk_common_CreateSamplerYcbcrConversion(VkDevice _device,
+    if (external_format != VK_FORMAT_UNDEFINED) {
+       assert(pCreateInfo->format == VK_FORMAT_UNDEFINED);
+       state->format = external_format;
++      if (vk_android_external_format_swaps_uv(pCreateInfo->pNext)) {
++         state->mapping[0] = VK_COMPONENT_SWIZZLE_B;
++         state->mapping[2] = VK_COMPONENT_SWIZZLE_R;
++      }
+    } else {
+       /* The Vulkan 1.1.95 spec says:
+        *
