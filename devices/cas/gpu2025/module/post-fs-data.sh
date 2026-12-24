@@ -13,12 +13,6 @@ touch "$MODDIR/booting"
 sync
 note "khởi động với driver mới"
 
-# Giao diện sập lặp lại thì máy đứng ở logo chứ không tự khởi động lại.
-(
-	sleep 240
-	[ "$(getprop sys.boot_completed)" = 1 ] && exit 0
-	[ -f "$MODDIR/booting" ] || exit 0
-	logcat -d -b crash >"$MODDIR/crash.txt" 2>&1
-	turn_off "sau 4 phút máy vẫn chưa lên"
-	reboot
-) >/dev/null 2>&1 &
+# Giao diện sập lặp lại thì máy đứng ở logo chứ không tự khởi động lại, nên phải tự canh.
+# service.sh cũng canh, phòng khi tiến trình nền này bị dừng.
+(wait_boot) >/dev/null 2>&1 &

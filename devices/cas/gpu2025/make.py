@@ -10,6 +10,7 @@ camera và video vẫn dùng bộ 2021 của máy. Thư viện là của Qualcom
 """
 import hashlib
 import os
+import struct
 import sys
 import zipfile
 
@@ -42,6 +43,12 @@ def main():
                 sys.exit(f"[LOI] {rel}: còn sót tên {old.decode()}")
         for old, new in RENAME.items():
             rel = rel.replace(old.decode(), new.decode())
+        if rel == "libadreno_uti25.so":
+            # Gralloc của máy ghi thông tin ảnh theo bản {2,0,0}; bản {4,1,1} của driver này ghi ra y hệt
+            # (đã so 37600 cấu hình), chỉ khác số phiên bản. Không đổi thì EGL từ chối mọi vùng ảnh.
+            if d.count(struct.pack("<4I", 4, 1, 1, 0)) != 1:
+                sys.exit("[LOI] không thấy số phiên bản thông tin ảnh")
+            d = d.replace(struct.pack("<4I", 4, 1, 1, 0), struct.pack("<4I", 2, 0, 0, 0))
         data[f"system/vendor/lib64/{rel}"] = d
     if BUILD not in data["system/vendor/lib64/egl/libGLESv2_adreno.so"]:
         sys.exit("[LOI] không phải bản 0615.96")
@@ -51,6 +58,7 @@ def main():
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name in sorted(os.listdir(f"{HERE}/module")):
             z.write(f"{HERE}/module/{name}", name)
+        z.write(f"{HERE}/prebuilt/gputest", "gputest")
         z.writestr("driver.sha256", sums)
         for n, d in data.items():
             z.writestr(n, d)

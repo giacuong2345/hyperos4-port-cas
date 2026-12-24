@@ -7,6 +7,16 @@
 rm -f "$MODPATH/booting"
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm_recursive "$MODPATH/system/vendor/lib64" 0 0 0755 0644 u:object_r:same_process_hal_file:s0
+set_perm "$MODPATH/gputest" 0 0 0755
+
+ui_print "- Đang chạy thử trên GPU của máy, khoảng 1 phút..."
+OUT=/sdcard/Download/gpu_test.txt
+if sh "$MODPATH/selftest.sh" "$MODPATH" "$OUT"; then
+	ui_print "- ĐẠT: driver mới làm được mọi thứ driver gốc làm được"
+	grep "^SO " "$OUT" | while read -r l; do ui_print "  $l"; done
+else
+	grep "^=== ket luan" "$OUT" | while read -r l; do ui_print "  $l"; done
+	abort "Không cài vì chưa đạt, máy không bị thay đổi gì. Gửi file Download/gpu_test.txt để sửa"
+fi
 ui_print "- Khởi động lại để dùng driver mới"
-ui_print "- Lần đầu mở mỗi app có thể khựng hơn bình thường, do app dựng lại bộ nhớ đệm hình"
-ui_print "- Máy không lên trong 4 phút thì module tự tắt và khởi động lại"
+ui_print "- Nếu màn hình không vẽ được, module tự tắt và khởi động lại sau khoảng 1 phút"

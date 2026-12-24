@@ -3,9 +3,7 @@ MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 [ -f "$MODDIR/booting" ] || exit 0
 
-until [ "$(getprop sys.boot_completed)" = 1 ]; do
-	sleep 2
-done
+wait_boot || exit 0
 if ! mounted; then
 	rm -f "$MODDIR/booting"
 	note "driver chưa được gắn"
