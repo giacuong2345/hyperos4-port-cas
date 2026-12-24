@@ -483,6 +483,11 @@ def camera():
     os.replace(engine + ".new", engine)
     log("camera: độ sâu chân dung dùng mạng Xiaomi 15 trên GPU, da xử lý theo mạng tách da")
     tune_video.main(f"{V}/lib64/camera")
+    # ống 5x giữ màu trắng nhận từ ống trước đó (devices/cas/camera/white.c)
+    awb = f"{V}/lib64/camera/components/com.qti.stats.awb.so"
+    subprocess.run([sys.executable, "-B", f"{src}/patch_white.py", awb, awb + ".new"], check=True)
+    os.chmod(awb + ".new", os.stat(awb).st_mode & 0o777)
+    os.replace(awb + ".new", awb)
 
 
 def vibrator():

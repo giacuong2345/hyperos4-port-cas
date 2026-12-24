@@ -23,3 +23,10 @@ out=${OUT:-prebuilt/libmiphone_bokeh_xi15.so}
   -Wl,--whole-archive "$MNN/b64/libMNN.a" -Wl,--no-whole-archive -Wl,--exclude-libs,ALL -static-libstdc++ -l:libunwind.a \
   -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-s -Wl,-soname,libmiphone_bokeh_xi15.so \
   -Wl,--no-as-needed "$CAS/libmiphone_bokeh_proc.so" "$CAS/libmiphone_bokeh_gpf.so" -Wl,--as-needed -llog -lm -ldl -Wl,--allow-shlib-undefined
+# white.bin: mã rời gắn vào com.qti.stats.awb.so (patch_white.py), không được có dữ liệu riêng
+"$cc" -Os -ffreestanding -fpie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-outline-atomics \
+  -Wall -Wextra -Werror -c white.c -o white.o
+"$bin/ld.lld" --section-start=.text=0x58a00 --defsym=original=0x29f50 --defsym=memory=0x5c180 -e hook white.o -o white.elf
+if "$bin/llvm-readelf" -SW white.elf | grep -E ' \.(rodata|data|bss|got)'; then echo "white.c có dữ liệu riêng" >&2; exit 1; fi
+"$bin/llvm-objcopy" -O binary -j .text white.elf "${OUT_WHITE:-prebuilt/white.bin}"
+rm -f white.o white.elf

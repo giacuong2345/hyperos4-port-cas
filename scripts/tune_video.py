@@ -226,6 +226,24 @@ def matrix(t, lens):
     return len(done)
 
 
+def remember(t, lens):
+    """Đánh dấu ống 5x cho đoạn nhớ màu trắng (devices/cas/camera/white.c). Ô 28 của dualcamSyncV1 là
+    kiểu ra của ống phụ, chỉ được đọc khi ô 27 (bật kiểu trộn) khác 0; ở cas ô 27 luôn là 0."""
+    if lens != "tele5x":
+        return 0
+    n = 0
+    for name, _, o, size in t.sym.values():
+        if name != "dualcamSyncV1":
+            continue
+        if size != 264 or struct.unpack_from("<I", t.d, o + 27 * 8)[0] or struct.unpack_from("<I", t.d, o + 28 * 8)[0]:
+            raise SystemExit(f"{t.path}: bảng dualcamSyncV1 lạ")
+        struct.pack_into("<I", t.d, o + 28 * 8, 5)
+        n += 1
+    if not n:
+        raise SystemExit(f"{t.path}: không thấy dualcamSyncV1")
+    return n
+
+
 def sharpen(t):
     """Chỉ khi đủ sáng: tối mà làm nét thêm thì chỉ thấy nhiễu."""
     done = set()
@@ -350,6 +368,7 @@ def main(folder):
         size = len(t.d)
         c, s, e, x = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
         m, n = match(t, lens), matrix(t, lens)
+        remember(t, lens)
         if not c or not e or not x or len(t.d) != size:
             raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x})")
         with open(path + ".new", "wb") as f:
