@@ -890,6 +890,29 @@ def ai():
     log(f"AI: bỏ mô hình NPU SM8750 ({', '.join(npu)}), tách nền ảnh và video chạy NPU V66 (dự phòng GPU), nhận chữ chạy CPU")
 
 
+def other_chips():
+    """Bỏ thứ chỉ chạy trên phần cứng của máy nguồn. Tìm không thấy thì dừng để xem lại danh sách."""
+    # Ảnh máy ảo Gunyah của SM8750: vendor của cas không có dịch vụ nào mở nó, kernel không có trình ảo hoá.
+    drop(T, "product/firmware/vm-system")
+    # Thư viện QNN cho Hexagon V68 trở lên. NPU của SM8250 là V66: dịch vụ LiteRT thử, báo không hỗ trợ
+    # rồi chuyển sang GPU/CPU. Giữ bản cho V66 (libQnnDsp*), GPU và phần chung.
+    n = 0
+    for d in ("system_ext/lib64/litert", "system_ext/priv-app/MiLiteRTServiceStub/lib/arm64"):
+        for f in sorted(os.listdir(f"{T}/{d}")):
+            if f.startswith("libQnnHtp"):
+                drop(T, f"{d}/{f}")
+                n += 1
+    if not n:
+        die("không thấy thư viện QNN HTP, xem lại other_chips()")
+    # VNDK của phiên bản khác với vendor này không ai nạp, chỉ tốn một ổ loop lúc mở máy.
+    ver = re.search(r"^ro\.vndk\.version=(\S+)", read(f"{V}/build.prop") + "\n" + read(f"{V}/default.prop"), re.M)[1]
+    old = [f for f in sorted(os.listdir(f"{T}/system_ext/apex"))
+           if f.startswith("com.android.vndk.v") and not f.startswith(f"com.android.vndk.v{ver}.")]
+    for f in old:
+        drop(T, f"system_ext/apex/{f}")
+    log(f"bỏ thứ của chip khác: ảnh máy ảo SM8750, {n} tệp QNN cho Hexagon V68+, {', '.join(old) or 'không có VNDK thừa'}")
+
+
 def framework():
     # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
     # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
@@ -954,4 +977,5 @@ photo()
 props()
 boot()
 ai()
+other_chips()
 framework()
