@@ -6,6 +6,7 @@ Cây có dạng <cây>/<phân vùng>/... và <cây>/config/<phân vùng>_{fs_con
 Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để không ra ROM sửa dở.
 """
 import filecmp
+import glob
 import hashlib
 import json
 import os
@@ -904,6 +905,20 @@ def ai():
     log(f"AI: bỏ mô hình NPU SM8750 ({', '.join(npu)}), tách nền ảnh và video chạy NPU V66 (dự phòng GPU), nhận chữ chạy CPU")
 
 
+def night():
+    """Bản nguồn cho Việt Nam và vài vùng khác bật sẵn "chế độ ngủ" của PowerKeeper: từ 23h đến 7h,
+    máy không sạc, nằm yên trong chỗ tối thì tắt cả dữ liệu di động lẫn Wi-Fi và dọn app nền,
+    nên tin nhắn chỉ về khi mở máy. Tắt như các vùng còn lại; Doze của Android vẫn tiết kiệm pin."""
+    found = 0
+    for p in glob.glob(f"{T}/mi_ext/product/etc/cust_features/**/*.xml", recursive=True):
+        if '"support_sleep_mode">true<' in read(p):
+            sub(p, r'("support_sleep_mode">)true(<)', r"\1false\2")
+            found += 1
+    if not found:
+        die("ROM nguồn đổi cách khai chế độ ngủ, xem lại night()")
+    log(f"chế độ ngủ: không tắt mạng ban đêm nữa ({found} vùng)")
+
+
 def other_chips():
     """Bỏ thứ chỉ chạy trên phần cứng của máy nguồn. Tìm không thấy thì dừng để xem lại danh sách."""
     # Ảnh máy ảo Gunyah của SM8750: vendor của cas không có dịch vụ nào mở nó, kernel không có trình ảo hoá.
@@ -991,5 +1006,6 @@ photo()
 props()
 boot()
 ai()
+night()
 other_chips()
 framework()
