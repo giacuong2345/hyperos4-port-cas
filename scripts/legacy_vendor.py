@@ -1029,7 +1029,13 @@ def framework():
     append(prop, "".join(f"log.tag.{t}=W\n" for t in (
         "SchedBoost", "SchedBoostThread", "SchedBoostAffinity", "QcomSchedBoost", "ProcessManager",
         "MIUIInput", "MiInputBoostRt", "EffectMiSound", "audio_hw_hfp", "audio_hw_primary",
-        "audio_hw_extn", "audio_hw_cspl_cal", "msm8974_platform")))
+        "audio_hw_extn", "audio_hw_cspl_cal", "msm8974_platform", "hyper_launcher_app", "SkJpegCodec",
+        "MiuiSplitInputMethodImpl", "sensors-hal")))
+    # hyos_spawner ghi ở từng khung hình của màn hình chính; giữ mức thông tin để còn tra lỗi
+    append(prop, "".join(f"log.tag.{t}=I\n" for t in ("hyos_spawner", "EventBus", "MI-SF")))
+    # Hai bộ này báo cùng một cảnh báo vô hại vài lần mỗi giây: nút devfreq chỉ kernel Xiaomi 15 cho
+    # system_server đọc (dùng để gửi thống kê), và chính sách AI không có việc gì để làm
+    append(prop, "".join(f"log.tag.{t}=E\n" for t in ("SceneContextCollector", "AiPolicyService")))
 
     # Android nhớ khai báo của app theo fingerprint các phân vùng. Mọi file trong ROM cùng
     # ngày 2009, nên khi flash đè mà mã không đổi, app đã thay vẫn chạy bằng khai báo cũ.
