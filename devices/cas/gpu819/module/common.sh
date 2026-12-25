@@ -12,7 +12,7 @@ status() {
 }
 
 mounted() {
-	cmp -s "$MODDIR/system$LIB" "$LIB" && [ -f /vendor/lib64/libg25.so ]
+	cmp -s "$MODDIR/system$LIB" "$LIB" && [ -f /vendor/lib64/libg81.so ]
 }
 
 turn_off() {

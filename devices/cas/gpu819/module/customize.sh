@@ -2,7 +2,10 @@
 [ "$ARCH" = arm64 ] || abort "Chỉ dùng cho máy arm64"
 [ "$(getprop ro.board.platform)" = kona ] || abort "Chỉ dùng cho Snapdragon 865 (kona)"
 [ -f /vendor/lib64/egl/libGLESv2_adreno.so ] || abort "Không thấy driver gốc"
-[ -d /data/adb/modules/cas_turnip ] && [ ! -f /data/adb/modules/cas_turnip/disable ] && abort "Hãy gỡ module Turnip trước"
+for m in cas_turnip cas_gpu2025; do
+	d=/data/adb/modules/$m
+	[ -d $d ] && [ ! -f $d/disable ] && [ ! -f $d/remove ] && abort "Hãy gỡ module $m rồi khởi động lại trước"
+done
 (cd "$MODPATH" && sha256sum -c driver.sha256 >/dev/null 2>&1) || abort "File tải về bị lỗi, hãy tải lại"
 rm -f "$MODPATH/booting"
 set_perm_recursive "$MODPATH" 0 0 0755 0644

@@ -30,4 +30,4 @@ while [ $i -lt 24 ]; do
 done
 rm -f "$MODDIR/booting"
 note "ổn định, số lần giao diện khởi động lại: $n"
-status "Đang chạy driver 0615.96 (2/2025)."
+status "Đang chạy driver 0819.0 (4/2025)."

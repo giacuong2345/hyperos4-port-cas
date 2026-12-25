@@ -124,6 +124,8 @@ static void testYuv(void) {
     }
     kq("gl_video", ok, why);
 }
+#include "heavy.h"
+
 static void perf(void) {
     int w = 1080, h = 2340, N = 12;
     double t = now();
@@ -271,7 +273,7 @@ int main(int argc, char **argv) {
         perror(argv[2]);
         return 9;
     }
-    alarm(45);   // GPU treo thì thôi, không chờ mãi
+    alarm(75);   // GPU treo thì thôi, không chờ mãi
     dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     EGLint a, b, n = 0;
     if (!eglInitialize(dpy, &a, &b)) { kq("egl", 0, "không khởi động được EGL"); return 1; }
@@ -297,6 +299,7 @@ int main(int argc, char **argv) {
     testRgb("gl_fp16", 1080, 2340, AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT, G | O, 1);
     testRgb("gl_cpu", 333, 77, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM, G | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 1);
     testYuv();
+    heavy();
     perf();
     vulkan();
     P("XONG\n");

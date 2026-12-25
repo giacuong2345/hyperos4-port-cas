@@ -1,11 +1,11 @@
 #!/system/bin/sh
-# Chỉ đọc log, không thay đổi gì: su -c 'sh /data/adb/modules/cas_gpu2025/log.sh'
+# Chỉ đọc log, không thay đổi gì: su -c 'sh /data/adb/modules/cas_gpu819/log.sh'
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 OUT=/sdcard/Download/gpu.txt
 {
 	cat "$LOG"
-	mounted && echo "driver: 2025" || echo "driver: gốc"
+	mounted && echo "driver: 0819" || echo "driver: gốc"
 	dumpsys SurfaceFlinger | grep -m1 GLES
 	cat /sys/class/kgsl/kgsl-3d0/gpu_model /sys/class/kgsl/kgsl-3d0/gpuclk
 	for p in com.miui.home com.android.systemui com.facebook.katana com.ss.android.ugc.trill com.zhiliaoapp.musically; do

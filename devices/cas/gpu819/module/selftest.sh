@@ -17,16 +17,25 @@ if [ "$3" = trong ]; then
 	exec "$D/gputest"
 fi
 
+# số lỗi GPU kernel đã ghi: ghi vào thanh ghi bị khoá, lệnh lạ, treo, đọc sai địa chỉ
+gpu_err() {
+	dmesg | grep -icE "protected mode error|opcode error|gpu page fault|illegal instruction|gpu.*(fault|hang)"
+}
+
 mkdir -p "$D"
 cp "$MOD/gputest" "$D/gputest0" && chmod 755 "$D/gputest0"
 for v in goc moi; do
-	timeout 60 "$D/gputest0" rieng /system/bin/sh "$MOD/selftest.sh" "$MOD" - trong $v >"$OUT.$v" 2>&1
+	n=$(gpu_err)
+	timeout 90 "$D/gputest0" rieng /system/bin/sh "$MOD/selftest.sh" "$MOD" - trong $v >"$OUT.$v" 2>&1
 	echo "ma thoat $?" >>"$OUT.$v"
+	sleep 1
+	[ "$(gpu_err)" -gt "$n" ] && echo "LOI_GPU" >>"$OUT.$v"
 done
 rm -rf "$D"
 
 bad=""
-grep -q "0615.96" "$OUT.moi" || bad="$bad khong-nap-duoc-driver-moi"
+grep -q "V@0819.0" "$OUT.moi" || bad="$bad khong-nap-duoc-driver-moi"
+grep -q "^LOI_GPU" "$OUT.moi" && bad="$bad gpu-bao-loi"
 grep -q "^XONG" "$OUT.moi" || bad="$bad dung-giua-chung"
 for t in egl gl_rgba gl_man_hinh vulkan; do
 	grep -q "^KQ $t ok" "$OUT.goc" || bad="$bad phep-thu-$t-hong-ca-o-driver-goc"
@@ -37,7 +46,7 @@ done
 {
 	echo "=== driver goc"
 	cat "$OUT.goc"
-	echo "=== driver 2025"
+	echo "=== driver 0819"
 	cat "$OUT.moi"
 	echo "=== ket luan: ${bad:-DAT}"
 	echo "=== log"
