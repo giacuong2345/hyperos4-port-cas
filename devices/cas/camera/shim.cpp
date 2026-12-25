@@ -256,6 +256,8 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
         white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1, ai.data());
         skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level, ai.data(), known == 2);
     }
+    if (!known && enabled("persist.camera.cas.enhance"))   // cảnh không người: chỉ gỡ ám màu
+        white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1);
     const double t2 = now();
     bool gpu = false;
     if (enabled("persist.camera.cas.enhance"))

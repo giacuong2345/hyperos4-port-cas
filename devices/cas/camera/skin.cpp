@@ -536,10 +536,20 @@ float WhitePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool cr
     const int cb = crFirst, cr = !crFirst, skip = std::max(1, w / 800);
     std::vector<int> hb(256), hr(256);
     int n = 0, all = 0;
+    // Cảnh không người thường tối hơn: vật trắng là thứ sáng gần bằng chỗ sáng nhất, không phải một mức cố định.
+    int floor = 165;
+    if (!ai) {
+        std::vector<int> bright(256);
+        for (int y = 0; y < h; y += 2 * skip) for (int x = 0; x < w; x += 2 * skip) { bright[yp[(size_t)y * ys + x]]++; all++; }
+        int top = 255;
+        for (int s = 0; top > 0 && (s += bright[top]) * 33 < all;) top--;
+        floor = std::clamp(top * 78 / 100, 110, 165);
+        all = 0;
+    }
     for (int y = 0; y < h / 2; y += skip)
         for (int x = 0; x < w / 2; x += skip, all++) {
             const int l = yp[(size_t)y * 2 * ys + x * 2], b = uv[(size_t)y * uvs + x * 2 + cb], r = uv[(size_t)y * uvs + x * 2 + cr];
-            if (l < 165 || l > 250 || (b - 128) * (b - 128) + (r - 128) * (r - 128) > 14 * 14) continue;
+            if (l < floor || l > 250 || (b - 128) * (b - 128) + (r - 128) * (r - 128) > 14 * 14) continue;
             // Da trắng cũng sáng và nhạt màu: tính vào thì mặt bị rút hết sắc hồng.
             if (ai && ai[y * 256 / (h / 2) * 256 + x * 256 / (w / 2)] > .15f) continue;
             hb[b]++; hr[r]++; n++;
@@ -551,7 +561,10 @@ float WhitePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool cr
     auto part = [n](const std::vector<int> &t, float q) { int i = 0; for (float s = 0; (s += t[i]) < n * q;) i++; return (float)i; };
     const float wide = std::max(part(hb, .85f) - part(hb, .15f), part(hr, .85f) - part(hr, .15f));
     strength *= 1 - step(wide, 5, 11);
-    const float db = std::clamp((-.5f - mid(hb)) * .6f, -5.f, 5.f) * strength;
+    // Ám xanh lá hay hồng không bao giờ là ý đồ của cảnh nên chỉnh đủ. Ngả vàng, ngả lam có thể là đèn ấm
+    // hay trời thật: cảnh không người thì chỉ chỉnh một phần.
+    const float db = ai ? std::clamp((-.5f - mid(hb)) * .6f, -5.f, 5.f) * strength
+                        : std::clamp((-1.5f - mid(hb)) * .35f, -1.f, 2.5f) * strength;
     const float dr = std::clamp((1 - mid(hr)) * .6f, -5.f, 5.f) * strength;
     int tb[256], tr[256];   // ánh sáng ám màu làm lệch theo độ sáng của điểm ảnh
     for (int l = 0; l < 256; l++) {

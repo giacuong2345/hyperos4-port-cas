@@ -467,7 +467,8 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     box(sky, W, H, 2);
     std::vector<float> order(Y);
     std::nth_element(order.begin(), order.begin() + N / 2, order.end());
-    const float dark = step(105 - order[N / 2], 0, 60);   // cảnh càng tối càng nâng
+    const float middle = order[N / 2];
+    const float dark = step(105 - middle, 0, 60);   // cảnh càng tối càng nâng
     // Cảnh chênh sáng mạnh (có mảng tối lớn bên cạnh chỗ sáng): nâng cả mảng tối, kể cả người đứng trong đó.
     size_t deep = 0;
     for (float v : Y) deep += v > 8 && v < 55;
@@ -488,6 +489,23 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     const float lo = 2.4f * noise + .6f, hi = 6 * noise + 2, power = .9f * (1 - .5f * step(noise, 1, 3));
     float curve[256];   // cong nhẹ: tối sâu hơn, sáng trong hơn, hai đầu giữ nguyên
     for (int i = 0; i < 256; i++) curve[i] = 3.f * std::sin((i - 110) * 3.14159f / 110) * step((float)i, 8, 60) * (1 - step((float)i, 185, 225));
+    // Ảnh xỉn: chỗ sáng nhất còn cách trắng khá xa thì kéo cả dải lên theo tỉ lệ. Phần trên điểm đó nén
+    // dần tới 255 nên không cháy thêm; cảnh đêm giữ tối.
+    std::nth_element(order.begin(), order.begin() + N * 98 / 100, order.end());
+    const float top = order[N * 98 / 100];
+    // Màu rực (tường vàng, hoàng hôn) có một kênh sáng hơn hẳn độ sáng chung: kênh đó chạm trần là lệch màu.
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            const uint8_t *z = uv + (size_t)std::min(y * q / 2, h / 2 - 1) * uvs + (size_t)(x * q / 2) * 2;
+            const float B = z[cb] - 128.f, T = z[1 - cb] - 128.f;
+            order[(size_t)y * W + x] = Y[(size_t)y * W + x] + std::max({1.402f * T, 1.772f * B, -.344f * B - .714f * T, 0.f});
+        }
+    std::nth_element(order.begin(), order.begin() + N * 95 / 100, order.end());
+    const float room = std::min(218 / std::max(top, 1.f), 236 / std::max(order[N * 95 / 100], 1.f));
+    const float wake = (std::clamp(room, 1.f, 1.13f) - 1) * step(middle, 38, 85) * step(top, 120, 165) * (skin ? .5f : 1) *
+                       (1 - .8f * step(noise, 1, 2.6f));
+    for (int i = 0; i < 256; i++)
+        curve[i] += wake * (i <= top ? i * step((float)i, 6, 70) : top * (255 - i) / (255 - top));
     // Màu theo sắc: bảng tra (Cb, Cr) -> độ lệch, đơn vị 1/8. Màu gần xám và màu đã rất đậm giữ nguyên.
     // Bảng thứ hai cho chỗ tối: trời đêm nhạt màu vẫn được làm xanh, còn rèm, tường xám thì không.
     std::vector<Shift> table(2 * 256 * 256);
@@ -499,12 +517,12 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
                     return 1 - step(std::fabs(std::remainder(hue - mid, 360.f)), half * .5f, half);
                 };
                 // Gỗ, tường nâu, be, vàng hồng chỉ đậm lên rất ít: ánh đèn vốn đã làm chúng ngả vàng.
-                const float blue = near(-38, 45), green = near(165, 38) * (hue < 0 ? 1 : step(hue, 143, 157)), red = near(114, 24);
+                const float blue = near(-38, 45), green = near(165, 38) * (hue < 0 ? 1 : step(hue, 150, 162)), red = near(114, 24);
                 const float warm = near(132, 32);
                 const float on = (m ? step(sat, 7 - 2 * blue, 18 - 6 * blue) : step(sat, 7, 18)) * (1 - step(sat, 55, 95));
                 const float gain = 1 + on * (.10f - .06f * warm + (m ? .75f : .28f) * blue + .12f * green - .03f * red);
-                // Chỉ xoay màu lá úa; dưới khoảng 143 độ là vàng hồng, be, gỗ, da: xoay là ngả vàng chanh.
-                const float leaf = near(148, 26) * step(hue, 143, 155);
+                // Chỉ xoay màu lá úa; dưới khoảng 154 độ là vàng nghệ, vàng hồng, be, gỗ, da: xoay là ngả vàng chanh.
+                const float leaf = near(158, 24) * step(hue, 154, 164);
                 const float turn = on * (3 * blue * step(-37 - hue, -8, 8) + 8 * leaf) / 57.2958f;
                 const float cs = std::cos(turn) * gain, sn = std::sin(turn) * gain;
                 table[(size_t)m << 16 | i << 8 | j] = {(int8_t)std::clamp(std::lround((b * cs - t * sn - b) * 8), -127l, 127l),
