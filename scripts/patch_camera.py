@@ -9,7 +9,8 @@ ba heicUltraHDR nên hàm dựng có 21 tham số, app không tìm thấy, nhậ
 APK, nên khối chữ ký, căn lề và các file khác giữ nguyên.
 
 Bộ ghép ống kính lúc quay của HAL chỉ có 0,5x, 1x và 5x, nên mức 2x là ống chính cắt ra.
-Bản vá cho app mở thẳng ống 2x khi zoom từ 2x đến dưới 5x, và thêm ống 2x vào quay chuyên nghiệp.
+Bản vá cho app mở thẳng ống 2x khi zoom từ 2x đến dưới 5x, thêm nút 2x vào chế độ quay và thêm
+ống 2x vào quay chuyên nghiệp.
 """
 import hashlib
 import re
@@ -195,6 +196,17 @@ def tele_pro(d):
                         b"getComponentManuallyDualLensItems", 282, [(0x78, "321e4100", "")])
 
 
+def tele_button(d):
+    """Thêm nút 2x vào hàng nút zoom lúc quay (app chỉ ghi 0.5, 1 và 5 cho máy này)."""
+    old = b"capture:0.5:0.8:1.0:2.0:5.0;pixel:1:5;supernight:0.5:1.0:2.0;video:0.5:1.0:5.0\0"
+    new = old.replace(b"video:0.5:1.0:5.0", b"video:0.5:1:2:5.0")
+    if old not in d:
+        return None
+    if d.count(old) != 1 or len(new) != len(old):
+        die("bảng nút zoom khác bản đã biết")
+    return d.replace(old, new)
+
+
 def seal(d):
     d = bytearray(d)
     d[12:32] = hashlib.sha1(d[32:]).digest()
@@ -242,7 +254,7 @@ def main(src, dst):
             raw = bytes(a[start:start + csize])
             dex = zlib.decompress(raw, -15) if method == 8 else raw
             new = dex
-            for fn in (patch_dex, tele_open, tele_switch, tele_pro):
+            for fn in (patch_dex, tele_open, tele_switch, tele_pro, tele_button):
                 out = fn(new)
                 if out:
                     new = out
@@ -260,8 +272,8 @@ def main(src, dst):
                 if a[lho + 14:lho + 18] != b"\0\0\0\0":
                     a[lho + 14:lho + 18] = crc
         p += 46 + nlen + elen + clen
-    if sorted(done) != ["patch_dex", "tele_open", "tele_pro", "tele_switch"]:
-        die(f"cần vá đúng 4 chỗ, đã vá {done}")
+    if sorted(done) != ["patch_dex", "tele_button", "tele_open", "tele_pro", "tele_switch"]:
+        die(f"cần vá đúng 5 chỗ, đã vá {done}")
     with open(dst, "wb") as f:
         f.write(a)
 
