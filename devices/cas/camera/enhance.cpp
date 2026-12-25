@@ -281,7 +281,7 @@ float recover(uint8_t *yp, int ys, int w, int h, const float *skin, float *width
 // - ánh đèn, cửa sổ hắt vào ống tele phủ một lớp sáng mờ có màu, chỗ đen hoá xám xanh và màu nhạt đi. Lớp
 //   đó cộng thẳng vào ánh sáng nên phải trừ trên ánh sáng thật (bỏ gamma), từng kênh màu một;
 // - quầng quanh bóng đèn ngả xanh lam gắt: rút bớt màu xanh, độ sáng giữ nguyên.
-void tidy(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, int cb) {
+float tidy(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, int cb) {
     const int q = std::max(2, std::max(w, h) / 400), W = w / q, H = h / q, cr = 1 - cb;
     const size_t N = (size_t)W * H;
     Plane Y(N), lamp(N);
@@ -304,7 +304,7 @@ void tidy(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, int cb) {
     const float veil = low > 17 ? .9f * step(low, 18, 30) * (1 - step(low, 58, 80)) * step(high - low, 100, 135) : 0;
     // Bóng đèn chiếm ít chỗ. Cháy sáng nhiều hoặc cảnh nhiều màu xanh là trời, mây: không đụng.
     const float ring = burnt ? (1 - step((float)burnt / N, .03f, .07f)) * (1 - step((float)blue / N, .2f, .35f)) : 0;
-    if (veil < .05f && ring < .02f) return;
+    if (veil < .05f && ring < .02f) return 0;
     const int r = std::max(4, std::max(W, H) / 24);
     box(lamp, W, H, r); box(lamp, W, H, r);
     for (float &v : lamp) v = ring * step(v, 0, .012f);
@@ -367,6 +367,7 @@ void tidy(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, int cb) {
                 for (int j = 0; j < 2; j++, l += ys) for (int x = 0; x < w; x++) l[x] = tone[l[x]];
         }
     });
+    return veil;
 }
 }  // namespace
 
@@ -469,7 +470,7 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
                   bool gpuOn, bool *usedGpu, float *softness) {
     if (usedGpu) *usedGpu = false;
     if (!yp || !uv || w < 512 || h < 512 || ys < w || uvs < w) return 0;
-    tidy(yp, ys, uv, uvs, w, h, crFirst);
+    const float veil = tidy(yp, ys, uv, uvs, w, h, crFirst);
     float width = 0;
     const float soft = recover(yp, ys, w, h, skin, &width);
     if (softness) *softness = soft;
@@ -559,7 +560,8 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     for (size_t k = 0; k < N; k++) {
         const float base = a[k] * Y[k] + b[k], d0 = Y[k] - base, d = d0 * d0 * d0 / (d0 * d0 + 4 * grit * grit + 1e-3f);
         const float lift = 20 * dark * step(base, 10, 45) * (1 - step(base, 80, 170)) * (1 - sky[k]) * keep[k];
-        const float open = 13 * range * step(base, 9, 34) * (1 - step(base, 55, 110)) * (1 - dark * sky[k]);
+        // Vừa trừ lớp mờ ra khỏi chỗ tối thì không nâng nó sáng trở lại.
+        const float open = 13 * (1 - veil) * range * step(base, 9, 34) * (1 - step(base, 55, 110)) * (1 - dark * sky[k]);
         // Phía tối của mép đậm lên ít hơn phía sáng, để vật tối trên nền sáng không có quầng.
         const float local = 12 * std::tanh(d * (d < 0 ? .30f * (1 - .85f * step(lamp[k], 0, .08f)) : .45f) / 12);
         c[k] = local * keep[k] + std::max(lift, open);
