@@ -1,0 +1,6 @@
+# Công tắc bit-perfect cho DAC USB-C, mặc định tắt.
+# Bật: su -c 'setprop persist.sys.cas.bit_perfect 1; reboot' (đổi 1 thành 0 để tắt).
+# Hệ thống tìm cấu hình âm thanh ở /odm/etc trước. File ở đó là liên kết tới đường dẫn dưới đây, nên khi
+# tắt nó không trỏ tới đâu và máy dùng cấu hình gốc của cas trong /vendor/etc/audio.
+on load-bpf-programs && property:persist.sys.cas.bit_perfect=1
+    symlink /odm/etc/cas_usb_audio_policy.xml /dev/cas_audio_policy.xml

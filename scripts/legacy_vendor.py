@@ -21,6 +21,7 @@ import zlib
 
 import patch_camera
 import tune_video
+import usb_audio
 
 T, B, LAUNCHERS, POLICY, NFC_APK, AI, BLUR, GPU = sys.argv[1:9]
 V = f"{B}/vendor"
@@ -746,6 +747,33 @@ def gpu():
     log("driver GPU 0819.0, giữ driver gốc để tự quay về")
 
 
+def bit_perfect():
+    """Công tắc phát nhạc bit-perfect qua DAC USB-C, xem usb_audio.py và cas_audio.rc. Tắt thì không đổi gì."""
+    name, link = "audio_policy_configuration.xml", "/dev/cas_audio_policy.xml"
+    base = read(f"{V}/etc/audio/{name}")
+    if not os.path.isfile(f"{V}/lib64/hw/audio.usb.default.so"):
+        die("vendor không có audio.usb.default 64-bit")
+    with open(f"{T}/system/system/lib64/libaudiopolicycomponents.so", "rb") as f:
+        if b"AUDIO_OUTPUT_FLAG_BIT_PERFECT\0" not in f.read():
+            die("hệ thống không biết cờ bit-perfect")
+    if re.search(r"^ro\.boot\.product\.vendor\.sku=", read(f"{V}/build.prop"), re.M):
+        die("vendor đặt sku, thứ tự tìm cấu hình âm thanh khác bản đã kiểm tra")
+    rel = "odm/etc/cas_usb_audio_policy.xml"
+    if os.path.lexists(f"{B}/{rel}") or os.path.lexists(f"{B}/odm/etc/{name}"):
+        die("odm đã có cấu hình âm thanh")
+    with open(f"{B}/{rel}", "w", encoding="utf-8") as f:
+        f.write(usb_audio.bit_perfect(base))
+    os.chmod(f"{B}/{rel}", 0o644)
+    add_meta(B, rel, "vendor_configs_file")
+    os.symlink(link, f"{B}/odm/etc/{name}")
+    add_meta(B, f"odm/etc/{name}", "vendor_configs_file")
+    src = os.path.join(os.path.dirname(POLICY.rstrip("/")), "audio", "cas_audio.rc")
+    if f"symlink /{rel} {link}\n" not in read(src):
+        die("cas_audio.rc trỏ sai chỗ")
+    copy_new(src, T, "system_ext/etc/init/cas_audio.rc", "system_file")
+    log("công tắc bit-perfect cho DAC USB-C (mặc định tắt)")
+
+
 def codecs():
     """Bảng codec của cas chỉ khai bộ giải mã phần cứng bằng tên OMX. Android 17 bỏ OMX
     nên cả bộ c2.qti.* bị ẩn ("not found in xml") và mọi video chạy bằng CPU. Khai
@@ -1179,6 +1207,7 @@ camera()
 vibrator()
 vulkan()
 gpu()
+bit_perfect()
 codecs()
 wakelock()
 atfwd()
