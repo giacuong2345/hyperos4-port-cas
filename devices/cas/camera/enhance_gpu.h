@@ -11,6 +11,7 @@ struct EnhanceJob {
     const float *turn;          // W*H cặp, hướng sợi (strand.h)
     float grain;                // mức lọc dọc theo sợi, 0 đến 1
     float lo, hi, power;
+    float fine;                 // bù riêng nét mảnh nhất (1 đến 2 điểm ảnh)
     const float *curve, *night, *calm, *calmC; // 256
     const int8_t *table;        // 2*65536 cặp
 };

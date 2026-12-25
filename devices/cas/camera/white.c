@@ -2,7 +2,9 @@
  *
  * Khung hình hẹp gặp cảnh toàn một màu thì cân bằng trắng tự đoán sai. Lúc chuyển ống, ống mới có vài
  * khung đi theo ống đang dùng và nhận màu trắng đã quy đổi sang cảm biến của nó; đoạn này giữ lại giá
- * trị đó. Khi màu tự đo đổi rõ (lia sang cảnh khác, đổi đèn) thì trả dần về giá trị tự đo.
+ * trị đó, và chỉ trả dần về giá trị tự đo khi có dấu hiệu đổi đèn: độ sáng ngoài đời đổi nhiều (ra nắng,
+ * vào nhà), hoặc màu tự đo đổi dọc theo trục đèn ấm - đèn lạnh (phần đỏ và phần lam đổi ngược chiều).
+ * Khung hình toàn lá cây cũng làm màu tự đo lệch tới 40%, nhưng chỉ lệch về phía xanh: không phải đổi đèn.
  *
  * Mã rời, đặt vào chỗ trống cuối .text của com.qti.stats.awb.so (patch_white.py), chạy thay hàm
  * GetDualcamOutput. Không gọi thư viện ngoài, không có dữ liệu riêng ngoài vùng trống của .bss. */
@@ -13,7 +15,7 @@ struct lens {
     const void *owner;
     u64 last, since;
     int phase;                  /* 0 chưa có gì để nhớ, 1 đang đi theo, 2 đang giữ */
-    float held[3], start[3], now[3];
+    float held[3], start[3], now[3], light;
 };
 
 #pragma GCC visibility push(hidden)
@@ -70,15 +72,20 @@ __attribute__((section(".text.hook"))) int hook(u8 *self, float *out) {
         m->since = t;
         for (int i = 0; i < 3; i++) m->now[i] = m->held[i];
     }
-    float age = (float)(t - m->since) / (float)hz, step = (float)gap / (float)hz * 3, away = 0;
+    float age = (float)(t - m->since) / (float)hz, step = (float)gap / (float)hz * 3;
     if (step > 1) step = 1;
-    for (int i = 0; i < 2; i++) {
-        /* 3 giây đầu giá trị tự đo còn đang trôi từ màu cũ sang màu của nó, chưa coi là đổi cảnh */
-        if (age < 3) m->start[i] = out[i];
-        float d = size(out[i] / m->start[i] - 1);
-        if (d > away) away = d;
+    /* 3 giây đầu giá trị tự đo còn đang trôi từ màu cũ sang màu của nó, chưa coi là đổi */
+    float light = FLOAT(self, 0x58);    /* chỉ số sáng, 23 đơn vị là gấp đôi; đứng yên khi chỉ còn một ống chạy */
+    if (age < 3) {
+        m->start[0] = out[0];
+        m->start[1] = out[1];
+        m->light = light;
     }
-    float keep = (num(.16f) - away) * num(10);      /* đổi dưới 6% giữ hẳn, trên 16% trả hẳn */
+    float red = out[0] / m->start[0], blue = out[1] / m->start[1];
+    float keep = (num(.40f) - size(red - blue) / (red + blue)) * num(5.5f);     /* dưới 22% giữ hẳn, trên 40% trả hẳn */
+    float dim = (num(130) - size(light - m->light)) * num(.02f);                /* dưới 80 giữ hẳn, trên 130 trả hẳn */
+    if (keep > 1) keep = 1;
+    if (dim < 1) keep *= dim > 0 ? dim : 0;
     if (age > num(180)) keep -= (age - num(180)) * num(.05f);
     if (keep > 1) keep = 1;
     if (keep < 0) keep = 0;

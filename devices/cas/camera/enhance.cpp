@@ -221,9 +221,10 @@ float edges(const Plane &p, int w, int h) {
     return found[found.size() / 4];
 }
 
-// Ảnh mềm thì làm nét ở tầm rộng gấp vài lần bước làm nét thường, trên bản nửa cỡ, không vượt quá
-// sáng tối có sẵn quanh đó. Trả về mức áp dụng, 0 là ảnh vốn đã nét và không bị đụng tới.
-float recover(uint8_t *yp, int ys, int w, int h, const float *skin) {
+// Làm nét ở tầm rộng gấp vài lần bước làm nét thường, trên bản nửa cỡ, không vượt quá sáng tối có sẵn
+// quanh đó. Đây là cỡ chi tiết mắt thấy khi xem cả tấm trên màn hình điện thoại: vân gỗ, lá, gạch, mép đồ
+// vật. Ảnh nào cũng được một mức nền (càng nhiễu càng ít), ảnh mềm được thêm. Trả về độ mềm của ảnh.
+float recover(uint8_t *yp, int ys, int w, int h, const float *skin, float *width) {
     const int W = w / 2, H = h / 2;
     const size_t N = (size_t)W * H;
     Plane p(N);
@@ -233,8 +234,8 @@ float recover(uint8_t *yp, int ys, int w, int h, const float *skin) {
             for (int x = 0; x < W; x++) p[(size_t)y * W + x] = (s[2 * x] + s[2 * x + 1] + t[2 * x] + t[2 * x + 1]) * .25f;
         }
     });
-    const float soft = step(edges(p, W, H), 1.9f, 3.4f);
-    if (soft < .02f) return 0;
+    *width = edges(p, W, H);
+    const float soft = step(*width, 1.9f, 3.4f);
     Plane a, b, act(N), low, high;
     gauss(p, a, W, H, 1.2f);
     gauss(p, b, W, H, 3);
@@ -242,19 +243,22 @@ float recover(uint8_t *yp, int ys, int w, int h, const float *skin) {
     gauss(act, act, W, H, 2.5f);
     std::vector<float> order;   // nhiễu: mức chi tiết của các mảng trơn nhất
     for (size_t k = 0; k < N; k += 37) if (p[k] > 12 && p[k] < 240) order.push_back(act[k]);
-    if (order.size() < 100) return 0;
+    if (order.size() < 100) return soft;
     std::nth_element(order.begin(), order.begin() + order.size() / 4, order.end());
     const float noise = std::clamp(order[order.size() / 4], .2f, 4.f), lo = 2 * noise + .8f, hi = 5 * noise + 2.2f;
+    const float base = .12f * (1 - soft) * (1 - step(noise, 1, 2.6f)), faint = 1.5f * noise + .4f, plain = 3.4f * noise + 1.3f;
+    const float room = 1 + 1.5f * soft;     // được vượt sáng tối quanh đó chừng này: nhiều hơn là thành viền
     extreme(p, low, W, H, [](float x, float y) { return std::min(x, y); });
     extreme(p, high, W, H, [](float x, float y) { return std::max(x, y); });
     rows(H, [&](int from, int to) {
         for (int y = from; y < to; y++)
             for (int x = 0; x < W; x++) {
                 const size_t k = (size_t)y * W + x;
-                const float keep = skin ? 1 - .85f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f) : 1;
-                const float add = soft * step(act[k], lo, hi) * (1 - .55f * step(act[k], 9, 22)) * keep *
-                                  (1.3f * (p[k] - a[k]) + 1.4f * (a[k] - b[k]));
-                b[k] = std::clamp(p[k] + add, low[k] - 2.5f * (1 - step(high[k], 212, 238)), high[k] + 2.5f) - p[k];
+                const float keep = skin ? 1 - .93f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f) : 1;
+                const float add = keep *
+                                  (soft * step(act[k], lo, hi) * (1 - .55f * step(act[k], 9, 22)) * (1.3f * (p[k] - a[k]) + 1.4f * (a[k] - b[k])) +
+                                   base * step(act[k], faint, plain) * (1 - .88f * step(act[k], 5, 14)) * (1.5f * (p[k] - a[k]) + 1.5f * (a[k] - b[k])));
+                b[k] = std::clamp(p[k] + add, low[k] - room * (1 - step(high[k], 212, 238)), high[k] + room) - p[k];
             }
     });
     rows(H * 2, [&](int from, int to) {
@@ -274,7 +278,8 @@ float recover(uint8_t *yp, int ys, int w, int h, const float *skin) {
 }
 
 // Hai lỗi do ống kính, sửa trước mọi bước khác:
-// - ánh đèn hắt vào ống tele phủ một lớp sáng mờ, chỗ đen hoá xám và màu nhạt đi: trừ bớt lớp đó;
+// - ánh đèn, cửa sổ hắt vào ống tele phủ một lớp sáng mờ có màu, chỗ đen hoá xám xanh và màu nhạt đi. Lớp
+//   đó cộng thẳng vào ánh sáng nên phải trừ trên ánh sáng thật (bỏ gamma), từng kênh màu một;
 // - quầng quanh bóng đèn ngả xanh lam gắt: rút bớt màu xanh, độ sáng giữ nguyên.
 void tidy(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, int cb) {
     const int q = std::max(2, std::max(w, h) / 400), W = w / q, H = h / q, cr = 1 - cb;
@@ -296,19 +301,50 @@ void tidy(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, int cb) {
     auto rank = [&](float f) { auto i = order.begin() + (size_t)(f * (N - 1)); std::nth_element(order.begin(), i, order.end()); return *i; };
     const float low = rank(.003f), high = rank(.97f);
     // Tường trơn hay sương mù cũng không có điểm đen: chỉ sửa khi cảnh có đủ sáng tối.
-    const float veil = .8f * std::max(low - 16, 0.f) * step(low, 18, 30) * (1 - step(low, 58, 80)) * step(high - low, 100, 135);
+    const float veil = low > 17 ? .9f * step(low, 18, 30) * (1 - step(low, 58, 80)) * step(high - low, 100, 135) : 0;
     // Bóng đèn chiếm ít chỗ. Cháy sáng nhiều hoặc cảnh nhiều màu xanh là trời, mây: không đụng.
     const float ring = burnt ? (1 - step((float)burnt / N, .03f, .07f)) * (1 - step((float)blue / N, .2f, .35f)) : 0;
-    if (veil < 1 && ring < .02f) return;
+    if (veil < .05f && ring < .02f) return;
     const int r = std::max(4, std::max(W, H) / 24);
     box(lamp, W, H, r); box(lamp, W, H, r);
     for (float &v : lamp) v = ring * step(v, 0, .012f);
     uint8_t tone[256];
-    float rich[256];
-    for (int i = 0; i < 256; i++) {
-        const float t = std::max(0.f, i - veil * std::pow(std::max(0.f, 1 - i / 200.f), 1.4f));
-        tone[i] = (uint8_t)(t + .5f);
-        rich[i] = std::min(1.35f, std::pow((i + 4) / (t + 4), 1.5f));
+    float rich[256], offB[256] = {}, offT[256] = {};
+    for (int i = 0; i < 256; i++) { tone[i] = (uint8_t)i; rich[i] = 1; }
+    if (veil >= .05f) {
+        // Màu của lớp mờ là màu của những điểm tối nhất: vật đen thật thì không có màu.
+        std::vector<int> hb(256), ht(256);
+        int n = 0;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                if (Y[(size_t)y * W + x] > low + 2) continue;
+                const uint8_t *z = uv + (size_t)(y * q / 2) * uvs + (size_t)(x * q / 2) * 2;
+                hb[z[cb]]++; ht[z[cr]]++; n++;
+            }
+        auto mid = [&](const std::vector<int> &t) { int i = 0; for (int s = 0; i < 255 && (s += t[i]) * 2 < n;) i++; return std::clamp(i - 128.f, -16.f, 16.f) * step(low, 20, 32); };
+        const float B = mid(hb), T = mid(ht), dark[3] = {low + 1.402f * T, low - .344f * B - .714f * T, low + 1.772f * B};
+        auto light = [](float v) { v = std::max(v, 0.f) / 255; return v <= .04045f ? v / 12.92f : std::pow((v + .055f) / 1.055f, 2.4f); };
+        auto code = [](float v) { return 255 * (v <= .0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - .055f); };
+        float haze[3], back[256];
+        for (int c = 0; c < 3; c++) haze[c] = veil * std::max(light(dark[c]) - light(16), 0.f);
+        int i = 0;
+        for (float t = 0, p = 0, pb = 0, pt = 0, pl = 0; t <= 255; pl = t, t += .25f) {   // xám t bị phủ mờ thành độ sáng l, màu (b, r)
+            float v[3];
+            for (int c = 0; c < 3; c++) v[c] = code(light(t) * (1 - haze[c]) + haze[c]);
+            const float l = .299f * v[0] + .587f * v[1] + .114f * v[2], b = (v[2] - l) / 1.772f, r = (v[0] - l) / 1.402f;
+            for (; i < 256 && i <= l; i++) {
+                const float f = t > 0 ? (i - p) / std::max(l - p, 1e-3f) : 0;
+                back[i] = t > 0 ? pl + (t - pl) * f : 0;
+                offB[i] = t > 0 ? pb + (b - pb) * f : b; offT[i] = t > 0 ? pt + (r - pt) * f : r;
+            }
+            p = l; pb = b; pt = r;
+        }
+        for (; i < 256; i++) back[i] = (float)i;
+        for (i = 0; i < 256; i++) {
+            tone[i] = (uint8_t)(back[i] + .5f);
+            const int a = std::max(i - 2, 0), e = std::min(i + 2, 255);
+            rich[i] = back[a] > 0 ? std::clamp((back[e] - back[a]) / (e - a), 1.f, 1.5f) : 1.5f;
+        }
     }
     rows(h / 2, [&](int from, int to) {
         for (int y = from; y < to; y++) {
@@ -319,14 +355,15 @@ void tidy(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, int cb) {
                 const float u = std::clamp((x + 1.f) / q - .5f, 0.f, W - 1.001f), f = u - (int)u;
                 const int i = (int)u;
                 const float on = (a[i] * (1 - f) + a[i + 1] * f) * (1 - g) + (b[i] * (1 - f) + b[i + 1] * f) * g;
-                const float B = z[x + cb] - 128.f, T = z[x + cr] - 128.f;
-                const float k = rich[l[x]] * (B > 0 ? 1 - .62f * on * (1 - step(T, 0, 10)) : 1);
-                if (std::fabs(k - 1) < .01f) continue;
+                const float B = z[x + cb] - 128.f - offB[l[x]], T = z[x + cr] - 128.f - offT[l[x]];
+                // màu vốn đã đậm thì không cần đậm thêm
+                const float k = (1 + (rich[l[x]] - 1) * (1 - step(std::hypot(B, T), 18, 60))) * (B > 0 ? 1 - .62f * on * (1 - step(T, 0, 10)) : 1);
+                if (std::fabs(k - 1) < .01f && std::fabs(offB[l[x]]) + std::fabs(offT[l[x]]) < .1f) continue;
                 const float n = ((x * 97 + y * 57) & 255) / 256.f;
                 z[x + cb] = (uint8_t)std::clamp(128 + B * k + n, 0.f, 255.f);
                 z[x + cr] = (uint8_t)std::clamp(128 + T * k + n, 0.f, 255.f);
             }
-            if (veil >= 1)
+            if (veil >= .05f)
                 for (int j = 0; j < 2; j++, l += ys) for (int x = 0; x < w; x++) l[x] = tone[l[x]];
         }
     });
@@ -373,7 +410,11 @@ void EnhanceCpu(const EnhanceJob &job) {
                     // Tóc, lông yếu ngang nhiễu nhưng là chi tiết thật: không lọc.
                     const float real = std::max(step(A[x], lo, hi), .8f * st[x]), calmer = calm[(int)S[x]] * (1 - real) * (1 - st[x]);
                     const float gain = power * real * (1 - .75f * step(A[x], 6.5f, 17)) * kp[x] - calmer;
-                    add[x] = std::clamp(D[x] * gain, -14.f, 11.f);
+                    // điểm ảnh trừ trung bình chín ô (1 2 1): gần như chỉ còn nét mảnh nhất
+                    const int l = std::max(x - 1, 0), e = std::min(x + 1, w - 1);
+                    const float near = S[l - w] + S[e - w] + S[l + w] + S[e + w] + 2 * (S[x - w] + S[x + w] + S[l] + S[e]) + 4 * S[x];
+                    const float thin = job.fine * real * (1 - .8f * step(A[x], 5, 14)) * kp[x] * kp[x] * (S[x] - near * .0625f);
+                    add[x] = std::clamp(D[x] * gain + thin, -14.f, 11.f);
                     const float along = job.grain * st[x];
                     if (along > .02f) add[x] += along * (glide(S, w, x, c2[x], s2[x]) - S[x]);
                 }
@@ -429,7 +470,8 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     if (usedGpu) *usedGpu = false;
     if (!yp || !uv || w < 512 || h < 512 || ys < w || uvs < w) return 0;
     tidy(yp, ys, uv, uvs, w, h, crFirst);
-    const float soft = recover(yp, ys, w, h, skin);
+    float width = 0;
+    const float soft = recover(yp, ys, w, h, skin, &width);
     if (softness) *softness = soft;
     // Bản thu nhỏ cho tương phản vùng: phần chênh so với nền đã giữ mép.
     const int q = std::max(2, std::max(w, h) / 800), W = w / q, H = h / q;
@@ -447,7 +489,11 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     if (skin) {
         for (int y = 0; y < H; y++)
             for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - .68f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
-        box(keep, W, H, 3);
+        // Mắt, lông mi, lông mày nằm trong vùng da nhưng phải rõ: tối hơn hẳn da quanh nó thì làm nét như thường.
+        Plane around(Y);
+        box(around, W, H, std::max(4, std::max(W, H) / 50));
+        for (size_t k = 0; k < N; k++) keep[k] += (1 - keep[k]) * .8f * step(.8f - Y[k] / std::max(around[k], 1.f), 0, .2f);
+        box(keep, W, H, 2);
     }
     // Độ nhiễu: mức chi tiết của các mảng trơn nhất.
     std::vector<int> hist(400);
@@ -518,7 +564,11 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
         const float local = 12 * std::tanh(d * (d < 0 ? .30f * (1 - .85f * step(lamp[k], 0, .08f)) : .45f) / 12);
         c[k] = local * keep[k] + std::max(lift, open);
     }
-    const float lo = 2.4f * noise + .6f, hi = 6 * noise + 2, power = .9f * (1 - .5f * step(noise, 1, 3));
+    const float lo = 2.4f * noise + .6f, hi = 6 * noise + 2;
+    // Nét mảnh nhất là thứ ống kính và bước lọc nhiễu làm mất nhiều nhất, nên bù riêng thay vì đẩy chung mọi cỡ:
+    // đẩy chung thì mép đồ vật gắt lên trước khi vân kịp rõ. Ảnh đã rất nét hoặc nhiễu thì thôi.
+    const float fine = .9f * (1 - step(noise, .8f, 2.2f)) * (width > 0 ? step(width, .8f, 1.5f) : .6f) * (1 - .6f * soft);
+    const float power = .9f * (1 - .5f * step(noise, 1, 3)) * (1 - .22f * fine);
     float curve[256];   // cong nhẹ: tối sâu hơn, sáng trong hơn, hai đầu giữ nguyên
     for (int i = 0; i < 256; i++) curve[i] = 3.f * std::sin((i - 110) * 3.14159f / 110) * step((float)i, 8, 60) * (1 - step((float)i, 185, 225));
     // Ảnh xỉn: chỗ sáng nhất còn cách trắng khá xa thì kéo cả dải lên theo tỉ lệ. Phần trên điểm đó nén
@@ -568,7 +618,7 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
         calm[i] = step(noise, .45f, 1.6f) * (.10f + .60f * d) + .18f * step(noise, 1, 3) * (1 - d);
         calmC[i] = step(noise, .3f, 1.2f) * (.35f + .65f * d);
     }
-    const EnhanceJob job{yp, ys, uv, uvs, w, h, cb, q, W, H, c.data(), keep.data(), strand.data(), turn.data(), .85f * step(noise, 1, 3), lo, hi, power, curve, night, calm, calmC, &table[0].b};
+    const EnhanceJob job{yp, ys, uv, uvs, w, h, cb, q, W, H, c.data(), keep.data(), strand.data(), turn.data(), .85f * step(noise, 1, 3), lo, hi, power, fine, curve, night, calm, calmC, &table[0].b};
     if (gpuOn && EnhanceGpu(job)) {
         if (usedGpu) *usedGpu = true;
     } else {

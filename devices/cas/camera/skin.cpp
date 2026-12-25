@@ -15,9 +15,10 @@ const float TARGET_Y = 200;
 // Sắc da đích theo độ sáng: trung vị da của mười một ảnh chân dung mẫu, vùng tối và vừa theo
 // ảnh máy chụp có da trung tính, ấm nhẹ.
 const float TONE_Y[] = {60, 100, 143, 163, 180, 198, 215, 255};
-// Sắc ấm, vẫn trong khoảng da tự nhiên (khoảng 53 tới 56 độ trong CIELAB).
-const float TONE_B[] = {-12.3f, -16.8f, -18.4f, -18.5f, -17.5f, -15.9f, -13.6f, -4.4f};
-const float TONE_R[] = {16.8f, 20.8f, 22.1f, 21.3f, 20.1f, 18.1f, 14.8f, 5};
+// Da trắng hồng: đỏ gần như nguyên, vàng ít hơn. Khảo sát người dùng ở Thượng Hải chê da ngả vàng
+// là "không đủ trắng"; vẫn trong khoảng da tự nhiên (khoảng 52 tới 55 độ trong CIELAB).
+const float TONE_B[] = {-12.0f, -15.9f, -17.1f, -17.0f, -15.9f, -14.2f, -11.8f, -3.8f};
+const float TONE_R[] = {16.6f, 20.4f, 21.6f, 20.8f, 19.6f, 17.6f, 14.3f, 4.8f};
 float tone(const float *t, float y) {
     int i = 0;
     while (i < 6 && y > TONE_Y[i + 1]) i++;
@@ -396,7 +397,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             int i = 0;
             while (i < 255 && (c += bright[i]) * 2 < n) i++;
             faceY = (float)i;
-            need = std::clamp((174 - 22 * (1 - step((float)high, 70, 150)) - faceY) * (.7f + .14f * back), 0.f, 40 + 12 * back);
+            need = std::clamp((184 - 18 * (1 - step((float)high, 70, 150)) - faceY) * (.72f + .16f * back), 0.f, 46 + 18 * back);
         }
     }
     const float extra = std::clamp((TARGET_Y - mean) * .24f * level, 0.f, 18 * level);
@@ -416,7 +417,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     // Đèn ám cả khung chứ không riêng da: cảnh quanh người cũng được trả lại một phần sắc đỏ.
     const float castR = person ? green * std::clamp(.5f * rGap, 0.f, 5.f) : 0, castB = person ? green * std::clamp(.3f * bGap, -1.f, 3.f) : 0;
     const float pull = .45f + .25f * step(std::hypot(bGap, rGap), 5, 12) + .28f * green;
-    const float open = .12f + .4f * step(glow, 10, 35);   // nâng nhiều thì phần tối của mặt cũng phải sáng theo
+    const float open = .16f + .42f * step(glow, 10, 35);   // nâng nhiều thì phần tối của mặt cũng phải sáng theo
     const Plane yLip = smooth(Y, L, W, H, std::max(1, s / 70)), bLip = smooth(B, L, W, H, std::max(1, s / 40)), rLip = smooth(R, L, W, H, std::max(1, s / 40));
     Plane dY(N), dB(N), dR(N);
     for (size_t k = 0; k < N; k++) {
@@ -432,10 +433,12 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Phần bóng giữ độ tối: bóng tạo ra khối tay, khối mặt.
         const float lit = step(yLow[k], .5f * mean, 1.02f * mean);
         const float lift = glow * (open + (1 - open) * lit) * (1 - step(std::max(yLow[k], Y[k]), 185, 238)) * rel * std::sqrt(rel);
+        // Vệt bóng dầu trên trán, mũi, gò má: dịu bớt, vẫn còn độ bóng tự nhiên.
+        const float shine = person ? .28f * std::clamp(Y[k] - yLow[k] - 12, 0.f, 40.f) * step(Y[k], 185, 220) : 0;
         // Lông mày, lông tay tối hơn da quanh nó: làm mịn da thì chừa ra.
         const float fine = Y[k] - yFine[k], far1 = std::fabs(fine), soft = soften * fine * (1 - hair[k]) * (1 - (fine < 0 ? step(far1, 4, 10) : step(far1, 9, 20)));
         // Môi sáng lên ít hơn da để còn độ đậm.
-        dY[k] = .6f * lip * lift + m * (lift - soft - (.1f + .5f * level) * (1 - .6f * flat) * blot * (.4f + .6f * lit) -
+        dY[k] = .6f * lip * lift + m * (lift - soft - shine - (.1f + .5f * level) * (1 - .6f * flat) * blot * (.4f + .6f * lit) -
                                 (.05f * level * lit * (1 - flat) - .24f * flat) * shade);
         // Chỗ lệch màu nhiều (môi, má hồng, hình xăm) không làm đều.
         const float eb = bLow[k] - bMid[k], er = rLow[k] - rMid[k];
@@ -542,8 +545,8 @@ float WhitePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool cr
     if (!yp || !uv || w < 256 || h < 256 || ys < w || uvs < w) return 0;
     // Sắc của các vùng sáng gần như không màu: giấy, tường, áo trắng.
     const int cb = crFirst, cr = !crFirst, skip = std::max(1, w / 800);
-    std::vector<int> hb(256), hr(256);
-    int n = 0, all = 0;
+    std::vector<int> hb(256), hr(256), hg(256);
+    int n = 0, all = 0, grey = 0;
     // Cảnh không người thường tối hơn: vật trắng là thứ sáng gần bằng chỗ sáng nhất, không phải một mức cố định.
     int floor = 165;
     if (!ai) {
@@ -557,38 +560,60 @@ float WhitePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool cr
     for (int y = 0; y < h / 2; y += skip)
         for (int x = 0; x < w / 2; x += skip, all++) {
             const int l = yp[(size_t)y * 2 * ys + x * 2], b = uv[(size_t)y * uvs + x * 2 + cb], r = uv[(size_t)y * uvs + x * 2 + cr];
-            if (l < floor || l > 250 || (b - 128) * (b - 128) + (r - 128) * (r - 128) > 14 * 14) continue;
+            const int c = (b - 128) * (b - 128) + (r - 128) * (r - 128);
+            const bool dim = l >= 50 && l < 140 && c <= 9 * 9;
+            if (!dim && (l < floor || l > 250 || c > 14 * 14)) continue;
             // Da trắng cũng sáng và nhạt màu: tính vào thì mặt bị rút hết sắc hồng.
             if (ai && ai[y * 256 / (h / 2) * 256 + x * 256 / (w / 2)] > .15f) continue;
-            hb[b]++; hr[r]++; n++;
+            if (dim) { hg[r]++; grey++; }
+            if (l >= floor && l <= 250) { hb[b]++; hr[r]++; n++; }
         }
-    if (n < all / 50) return 0;   // không có gì trắng để so
-    auto mid = [n](const std::vector<int> &t) { int i = 0; for (int s = 0; (s += t[i]) * 2 < n;) i++; return i - 128.f; };
+    const bool lit = n >= all / 50;   // có thứ gì trắng để so
+    auto mid = [n](const std::vector<int> &t) { int i = 0; for (int s = 0; i < 255 && (s += t[i]) * 2 < n;) i++; return i - 128.f; };
     // Các mảng trắng lệch màu khác nhau (đèn lạnh một bên, tường màu hắt một bên) thì không có một
     // mức chỉnh chung nào đúng: càng khác nhau càng chỉnh ít.
-    auto part = [n](const std::vector<int> &t, float q) { int i = 0; for (float s = 0; (s += t[i]) < n * q;) i++; return (float)i; };
-    const float wide = std::max(part(hb, .85f) - part(hb, .15f), part(hr, .85f) - part(hr, .15f));
-    strength *= 1 - step(wide, 5, 11);
+    auto part = [](const std::vector<int> &t, int n, float q) { int i = 0; for (float s = 0; i < 255 && (s += t[i]) < n * q;) i++; return (float)i; };
+    const float wide = std::max(part(hb, n, .85f) - part(hb, n, .15f), part(hr, n, .85f) - part(hr, n, .15f));
+    const float full = strength;
+    strength *= lit ? 1 - step(wide, 5, 11) : 0;
     // Ám xanh lá hay hồng không bao giờ là ý đồ của cảnh nên chỉnh đủ. Ngả vàng, ngả lam có thể là đèn ấm
     // hay trời thật: cảnh không người thì chỉ chỉnh một phần.
     const float db = ai ? std::clamp((-.5f - mid(hb)) * .6f, -5.f, 5.f) * strength
                         : std::clamp((-1.5f - mid(hb)) * .35f, -1.f, 2.5f) * strength;
     const float dr = std::clamp((1 - mid(hr)) * .6f, -5.f, 5.f) * strength;
-    int tb[256], tr[256];   // ánh sáng ám màu làm lệch theo độ sáng của điểm ảnh
+    // Ống 2x dư đỏ ở các mảng xám vừa (đo 5 cảnh: +2 đến +6, ống chính -2 đến +1) dù chỗ trắng đã đúng:
+    // kéo riêng các điểm gần như không màu ở tầm đó về trung tính.
+    float dg = 0;
+    if (grey >= all / 25) {
+        const float m = part(hg, grey, .5f) - 128 + dr * .5f;
+        dg = -std::clamp((m - std::clamp(m, -1.f, 1.f)) * .85f, -3.5f, 3.5f) * full *
+             (1 - step(part(hg, grey, .85f) - part(hg, grey, .15f), 7, 12)) * step((float)grey / all, .04f, .08f);
+        if (std::fabs(dg) < .4f) dg = 0;
+    }
+    if (!lit && !dg) return 0;
+    int tb[256], tr[256], tg[256], near[512];   // ánh sáng ám màu làm lệch theo độ sáng của điểm ảnh
     for (int l = 0; l < 256; l++) {
         const float k = std::min(l / 200.f, 1.f) * 256;
         tb[l] = (int)std::lround(db * k); tr[l] = (int)std::lround(dr * k);
+        tg[l] = (int)std::lround(dg * 256 * step((float)l, 10, 50) * (1 - step((float)l, 140, 205)));
     }
+    for (int c = 0; c < 512; c++) near[c] = (int)std::lround(256 * (1 - step(std::sqrt((float)c), 9, 17)));
     rows(h / 2, [&](int y0, int y1) {
         for (int y = y0; y < y1; y++) {
             const uint8_t *l = yp + (size_t)y * 2 * ys;
             uint8_t *z = uv + (size_t)y * uvs;
+            const float *skin = ai ? ai + y * 256 / (h / 2) * 256 : nullptr;
             for (int x = 0; x + 1 < w; x += 2) {
                 const int v = l[x], t = (x * 97 + y * 57) & 255;   // rải sai số, tránh sọc màu
+                int add = tr[v];
+                if (dg) {
+                    const int B = z[x + cb] - 128, T = z[x + cr] - 128, c = B * B + T * T;
+                    if (c < 512) add += (int)(tg[v] * near[c] / 256 * (skin ? 1 - step(skin[x * 256 / w], .1f, .35f) : 1));
+                }
                 z[x + cb] = (uint8_t)std::clamp(z[x + cb] + ((tb[v] + t) >> 8), 0, 255);
-                z[x + cr] = (uint8_t)std::clamp(z[x + cr] + ((tr[v] + t) >> 8), 0, 255);
+                z[x + cr] = (uint8_t)std::clamp(z[x + cr] + ((add + t) >> 8), 0, 255);
             }
         }
     });
-    return std::fabs(db) + std::fabs(dr);
+    return std::fabs(db) + std::fabs(dr) + std::fabs(dg);
 }

@@ -75,7 +75,7 @@ inline float glide(global const uchar *s, int ys, int w, int h, int x, int y, fl
 
 kernel void finish(global const uchar *src, global const half *det, global const half *act, global const float *lc,
                    global const float *keep, global const float *strand, global const float2 *turn, constant float *curve, constant float *calm, global uchar *out, int ys, int w, int h, int y0,
-                   int q, int W, int H, float lo, float hi, float power, float grain) {
+                   int q, int W, int H, float lo, float hi, float power, float grain, float fine) {
     const int x = get_global_id(0), y = y0 + get_global_id(1), k = (y - y0 + PAD) * w;
     const float u = clamp((x + .5f) / q - .5f, 0.f, W - 1.001f), v = clamp((y + .5f) / q - .5f, 0.f, H - 1.001f);
     const int i = (int)u, o = (int)v * W + i;
@@ -88,12 +88,18 @@ kernel void finish(global const uchar *src, global const half *det, global const
     a *= .04f;
     const float real = max(ss(a, lo, hi), .8f * st);
     const float gain = power * real * (1 - .75f * ss(a, 6.5f, 17)) * kp - calm[src[y * ys + x]] * (1 - real) * (1 - st);
-    float add = clamp(vload_half(k + x, det) * gain, -14.f, 11.f);
+    const int l = max(x - 1, 0), e = min(x + 1, w - 1), row = y * ys;
+    const float c = src[row + x];
+    // điểm ảnh trừ trung bình chín ô (1 2 1): gần như chỉ còn nét mảnh nhất
+    #define R(j) convert_float3((uchar3)(src[clamp(y + (j), 0, h - 1) * ys + l], src[clamp(y + (j), 0, h - 1) * ys + x], src[clamp(y + (j), 0, h - 1) * ys + e]))
+    const float3 near = R(-1) + 2 * R(0) + R(1);
+    #undef R
+    const float thin = fine * real * (1 - .8f * ss(a, 5, 14)) * kp * kp * (c - (near.x + 2 * near.y + near.z) * .0625f);
+    float add = clamp(vload_half(k + x, det) * gain + thin, -14.f, 11.f);
     const float along = grain * st;
     if (along > .02f)
         add += along * (glide(src, ys, w, h, x, y, mix(mix(turn[o], turn[o + 1], f), mix(turn[o + W], turn[o + W + 1], f), g)) - src[y * ys + x]);
-    const int l = max(x - 1, 0), e = min(x + 1, w - 1), row = y * ys;
-    const float c = src[row + x], s1 = src[row + l], s2 = src[row + e], s3 = src[max(y - 1, 0) * ys + x], s4 = src[min(y + 1, h - 1) * ys + x];
+    const float s1 = src[row + l], s2 = src[row + e], s3 = src[max(y - 1, 0) * ys + x], s4 = src[min(y + 1, h - 1) * ys + x];
     const float mx = max(max(max(s1, s2), max(s3, s4)), c), mn = min(min(min(s1, s2), min(s3, s4)), c);
     const float t = clamp(c + add, mn - 5 * (1 - ss(mx, 212, 238)), mx + 4) + add0 + curve[(int)c] * kp;
     out[y * w + x] = (uchar)clamp(t + .5f, 0.f, 255.f);
@@ -208,7 +214,7 @@ bool run(const Gpu &g, const EnhanceJob &j) {
         ok = set(g.across, src, tmp, j.ys, j.w, j.h, y0) && go(g.across, 0, w, n + 2 * PAD) &&
              set(g.detail, src, tmp, det, j.ys, j.w, j.h, y0) && go(g.detail, 3, w, n + 2 * PAD - 6) &&
              set(g.amount, det, act, j.w) && go(g.amount, PAD, w, n) &&
-             set(g.finish, src, det, act, lc, keep, strand, turn, curve, calm, out, j.ys, j.w, j.h, y0, j.q, j.W, j.H, j.lo, j.hi, j.power, j.grain) &&
+             set(g.finish, src, det, act, lc, keep, strand, turn, curve, calm, out, j.ys, j.w, j.h, y0, j.q, j.W, j.H, j.lo, j.hi, j.power, j.grain, j.fine) &&
              go(g.finish, 0, w, n) && !cl.clFlush(g.queue);
     }
     for (int y0 = 0; y0 < j.h / 2 && ok; y0 += TILE)
@@ -240,7 +246,7 @@ bool same(const Gpu &g) {
     std::vector<int8_t> table(4 * 65536);
     for (size_t i = 0; i < table.size(); i++) table[i] = (int8_t)(100 * std::sin((i >> 9) * .05f + (i & 510) * .02f + (i & 1) + (i >> 17)));
     std::vector<uint8_t> y2(y), c2(c);
-    EnhanceJob j{y.data(), s, c.data(), s, w, h, 1, 2, W, H, lc.data(), keep.data(), strand.data(), turn.data(), .8f, 1.8f, 5, .9f, curve.data(), night.data(), calm.data(), calm.data(), table.data()};
+    EnhanceJob j{y.data(), s, c.data(), s, w, h, 1, 2, W, H, lc.data(), keep.data(), strand.data(), turn.data(), .8f, 1.8f, 5, .9f, .7f, curve.data(), night.data(), calm.data(), calm.data(), table.data()};
     if (!run(g, j)) return false;
     j.y = y2.data(); j.uv = c2.data();
     EnhanceCpu(j);
