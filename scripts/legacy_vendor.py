@@ -318,23 +318,6 @@ def only64():
     # Mặc định của mediaserver_dynamic_QCOM.rc là mediaserver32, file không có trong donor:
     # thiếu thuộc tính này thì media.player không bao giờ chạy, hỏng cả phát lẫn quay video.
     append(f"{V}/build.prop", "\nro.mediaserver.64b.enable=true\n")
-    # HyperOS 4 chỉ nhận tần số quét qua framework (miui_refresh_rate). Thiếu dòng này PowerKeeper gửi
-    # theo đường cũ qua HAL, framework đứng ở nền 60 Hz và nhảy 60/120 theo từng lần chạm dù người
-    # dùng chọn 120; giới hạn Hz khi máy nóng cũng không tới được framework. Dòng thứ ba bỏ việc ép
-    # 60 Hz cho app video, nếu không TikTok, YouTube vẫn đổi chế độ màn hình ở mỗi lần vuốt.
-    sub(f"{V}/build.prop", r"^#ro\.vendor\.fps\.switch\.default=true$",
-        "ro.vendor.fps.switch.default=true\nro.vendor.fps.switch.thermal=true\nro.vendor.video.decode.only=true")
-    # Vendor cas khai bộ nhớ Java như máy 2 GB RAM (phone-xhdpi-2048 của AOSP): mỗi lần dọn chỉ chừa
-    # 8 MB trống, nên khi lướt Facebook cứ hơn một giây lại dọn một lần. Bộ dọn của Android 17 phải di
-    # chuyển trang nhớ, giao diện chờ khoá bộ nhớ và khựng 150-290 ms. Dùng mức AOSP cho máy từ 6 GB.
-    for key, old, new in (("heapstartsize", "8m", "16m"), ("heaptargetutilization", "0.75", "0.5"),
-                          ("heapminfree", "512k", "8m"), ("heapmaxfree", "8m", "32m")):
-        sub(f"{V}/build.prop", rf"^dalvik\.vm\.{key}={re.escape(old)}$", f"dalvik.vm.{key}={new}")
-    # Flash ROM làm mã đã biên dịch của mọi app hết hiệu lực. Bản nguồn chỉ kiểm tra lại (verify) vì
-    # OTA thật đã biên dịch từ trước khi khởi động lại; flash qua TWRP thì không, nên app vừa chạy vừa
-    # dịch cho tới khi máy sạc và nằm yên đủ lâu. Biên dịch ngay ở lần khởi động đầu theo hồ sơ đã có.
-    sub(f"{T}/system/system/build.prop", r"^pm\.dexopt\.boot-after-ota=verify$",
-        "pm.dexopt.boot-after-ota=speed-profile")
     for f, part in ((f"{V}/build.prop", "vendor"), (f"{B}/odm/etc/build.prop", "odm")):
         sub(f, rf"^(ro\.{part}\.product\.cpu\.abilist)=.*$", r"\1=arm64-v8a")
         sub(f, rf"^(ro\.{part}\.product\.cpu\.abilist32)=.*$", r"\1=")
