@@ -391,7 +391,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             int i = 0;
             while (i < 255 && (c += bright[i]) * 2 < n) i++;
             faceY = (float)i;
-            need = std::clamp((174 - 22 * (1 - step((float)high, 70, 150)) - faceY) * .7f, 0.f, 40.f);
+            need = std::clamp((174 - 22 * (1 - step((float)high, 70, 150)) - faceY) * (.7f + .14f * back), 0.f, 40 + 12 * back);
         }
     }
     const float extra = std::clamp((TARGET_Y - mean) * .24f * level, 0.f, 18 * level);
@@ -404,7 +404,13 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     const float bAll = bGap < 0 ? bGap * .5f : bGap;  // da vốn trắng lạnh thì chỉ ấm lên một nửa, không ép vàng
     const float rAll = rGap < 0 ? rGap * .6f : bGap < 0 ? rGap * .15f : rGap;   // da ửng đỏ thì dịu bớt, không xoá hẳn
     // Da lệch hẳn màu (đèn vàng, đèn xanh) thì kéo mạnh hơn da chỉ hơi khác.
-    const float pull = .45f + .25f * step(std::hypot(bGap, rGap), 5, 12);
+    // Đèn huỳnh quang làm da mất đỏ, ngả xanh vàng: khó coi nhất nên kéo mạnh hơn nữa.
+    // Nhận ra bằng góc sắc của da lệch về vàng xanh trong khi thiếu đỏ; da nâu, da ngăm tự nhiên không dính.
+    const float mb1 = (float)(bs0 / yw), mr1 = (float)(rs0 / yw);
+    const float green = step(rGap, 1, 4) * step((std::atan2(-mb1, mr1) - std::atan2(-(mb1 + bGap), mr1 + rGap)) * 57.3f, 5, 13);
+    // Đèn ám cả khung chứ không riêng da: cảnh quanh người cũng được trả lại một phần sắc đỏ.
+    const float castR = person ? green * std::clamp(.5f * rGap, 0.f, 5.f) : 0, castB = person ? green * std::clamp(.3f * bGap, -1.f, 3.f) : 0;
+    const float pull = .45f + .25f * step(std::hypot(bGap, rGap), 5, 12) + .28f * green;
     const float open = .12f + .4f * step(glow, 10, 35);   // nâng nhiều thì phần tối của mặt cũng phải sáng theo
     const Plane yLip = smooth(Y, L, W, H, std::max(1, s / 70)), bLip = smooth(B, L, W, H, std::max(1, s / 40)), rLip = smooth(R, L, W, H, std::max(1, s / 40));
     Plane dY(N), dB(N), dR(N);
@@ -439,10 +445,13 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             const float c = std::hypot(B[k], R[k]) / std::max(Y[k], 40.f), pale = 1 - step(c, .3f, .5f);
             const float gain = std::min((Y[k] + dY[k]) / std::max(Y[k], 40.f), 1.25f) * (1 + .09f * pale) - 1;
             // Dời sắc môi về đỏ cam, tính theo cả mảng môi để không loang.
-            const float want = -.56f * rLip[k] - bLip[k], warm = (.28f + .22f * pale) * std::clamp(want, -13.f, 3.f);
-            dR[k] += lip * std::clamp(.6f * gain * R[k], 0.f, 8.f);
-            dB[k] += lip * (std::clamp(gain * B[k], -6.f, 6.f) + warm);
+            const float moveR = green * .8f * rGap, moveB = green * .8f * bGap;   // cùng bị đèn ám như da
+            const float want = -.56f * (rLip[k] + moveR) - bLip[k] - moveB, warm = (.28f + .22f * pale) * std::clamp(want, -13.f, 3 + 7 * green);
+            dR[k] += lip * (std::clamp(.6f * gain * R[k], 0.f, 8.f) + moveR);
+            dB[k] += lip * (std::clamp(gain * B[k], -6.f, 6.f) + warm + moveB);
         }
+        const float rest = (1 - std::max(m, lip)) * step(Y[k], 10, 70) * (1 - step(Y[k], 236, 252));
+        dR[k] += rest * castR; dB[k] += rest * castB;
         M[k] = std::max(m, .05f * lip);   // môi vẫn được ghi ra, vân gần như nguyên
     }
     // Hạt mịn cỡ lỗ chân lông, không đều hướng nào, độ lệch chuẩn 1; chỉ ở kênh sáng.
@@ -484,7 +493,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             const size_t a = (size_t)j * W, b = a + W;
             bool any = false;
             for (int x = 0; x < W; x++) {
-                lm[x] = M[a + x] * (1 - f) + M[b + x] * f; any |= lm[x] > .004f || need > .5f;
+                lm[x] = M[a + x] * (1 - f) + M[b + x] * f; any |= lm[x] > .004f || need > .5f || castR > .5f;
                 ld[x] = dY[a + x] * (1 - f) + dY[b + x] * f;
                 ly[x] = Y[a + x] * (1 - f) + Y[b + x] * f;
                 lb[x] = dB[a + x] * (1 - f) + dB[b + x] * f;

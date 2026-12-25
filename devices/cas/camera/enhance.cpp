@@ -421,13 +421,39 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
             for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - .68f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
         box(keep, W, H, 3);
     }
+    // Độ nhiễu: mức chi tiết của các mảng trơn nhất.
+    std::vector<int> hist(400);
+    int total = 0;
+    {
+        Strip s;
+        for (int i = 1; i < 10; i++) {
+            const int y0 = (int)((int64_t)h * i / 10);
+            s.load(yp, ys, w, h, y0, y0 + 2);
+            for (int x = 4; x < w - 4; x += 4) {
+                const float l = s.src[(size_t)PAD * w + x];
+                if (l < 20 || l > 240) continue;
+                hist[std::min((int)(s.act[(size_t)PAD * w + x] * 40), 399)]++; total++;
+            }
+        }
+    }
+    float noise = .5f;
+    for (int i = 0, s = 0; i < 400 && total; i++)
+        if ((s += hist[i]) * 4 >= total) { noise = std::clamp((i + .5f) / 40, .15f, 4.f); break; }
     const int r = std::max(8, std::max(W, H) / 40);
     Plane m(Y), c(N), a(N), b(N);
     for (size_t k = 0; k < N; k++) c[k] = Y[k] * Y[k];
     box(m, W, H, r); box(c, W, H, r);
     for (size_t k = 0; k < N; k++) {
-        const float v = std::max(c[k] - m[k] * m[k], 0.f);
+        const float v = c[k] = std::max(c[k] - m[k] * m[k], 0.f);
         a[k] = v / (v + 225); b[k] = m[k] * (1 - a[k]);
+    }
+    // Hạt nhiễu còn lại ở cỡ thu nhỏ: tương phản vùng không được làm nó nổi lên thành đốm.
+    std::vector<float> plain;
+    for (size_t k = 0; k < N; k += 7) if (m[k] > 15 && m[k] < 240) plain.push_back(std::max(c[k], 0.f));
+    float grit = 0;
+    if (plain.size() > 100) {
+        std::nth_element(plain.begin(), plain.begin() + plain.size() / 10, plain.end());
+        grit = std::min(std::sqrt(plain[plain.size() / 10]), 1.6f * noise);
     }
     box(a, W, H, r); box(b, W, H, r);
     // Trời đêm phải giữ tối: không nâng sáng chỗ xám hoặc ngả xanh lam, nếu không trời loang sáng quanh đèn.
@@ -452,31 +478,13 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     for (size_t k = 0; k < N; k++) lamp[k] = step(Y[k], 222, 246);
     box(lamp, W, H, r);
     for (size_t k = 0; k < N; k++) {
-        const float base = a[k] * Y[k] + b[k], d = Y[k] - base;
+        const float base = a[k] * Y[k] + b[k], d0 = Y[k] - base, d = d0 * d0 * d0 / (d0 * d0 + 4 * grit * grit + 1e-3f);
         const float lift = 20 * dark * step(base, 10, 45) * (1 - step(base, 80, 170)) * (1 - sky[k]) * keep[k];
         const float open = 13 * range * step(base, 9, 34) * (1 - step(base, 55, 110)) * (1 - dark * sky[k]);
         // Phía tối của mép đậm lên ít hơn phía sáng, để vật tối trên nền sáng không có quầng.
         const float local = 12 * std::tanh(d * (d < 0 ? .30f * (1 - .85f * step(lamp[k], 0, .08f)) : .45f) / 12);
         c[k] = local * keep[k] + std::max(lift, open);
     }
-    // Độ nhiễu: mức chi tiết của các mảng trơn nhất.
-    std::vector<int> hist(400);
-    int total = 0;
-    {
-        Strip s;
-        for (int i = 1; i < 10; i++) {
-            const int y0 = (int)((int64_t)h * i / 10);
-            s.load(yp, ys, w, h, y0, y0 + 2);
-            for (int x = 4; x < w - 4; x += 4) {
-                const float l = s.src[(size_t)PAD * w + x];
-                if (l < 20 || l > 240) continue;
-                hist[std::min((int)(s.act[(size_t)PAD * w + x] * 40), 399)]++; total++;
-            }
-        }
-    }
-    float noise = .5f;
-    for (int i = 0, s = 0; i < 400 && total; i++)
-        if ((s += hist[i]) * 4 >= total) { noise = std::clamp((i + .5f) / 40, .15f, 4.f); break; }
     const float lo = 2.4f * noise + .6f, hi = 6 * noise + 2, power = .9f * (1 - .5f * step(noise, 1, 3));
     float curve[256];   // cong nhẹ: tối sâu hơn, sáng trong hơn, hai đầu giữ nguyên
     for (int i = 0; i < 256; i++) curve[i] = 3.f * std::sin((i - 110) * 3.14159f / 110) * step((float)i, 8, 60) * (1 - step((float)i, 185, 225));
@@ -507,7 +515,7 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     float calm[256], calmC[256];   // lọc hạt theo độ sáng: chỗ tối nhiều, chỗ sáng gần như không
     for (int i = 0; i < 256; i++) {
         const float d = 1 - step((float)i, 55, 130);
-        calm[i] = step(noise, .45f, 1.6f) * (.10f + .60f * d);
+        calm[i] = step(noise, .45f, 1.6f) * (.10f + .60f * d) + .18f * step(noise, 1, 3) * (1 - d);
         calmC[i] = step(noise, .3f, 1.2f) * (.35f + .65f * d);
     }
     const EnhanceJob job{yp, ys, uv, uvs, w, h, cb, q, W, H, c.data(), keep.data(), lo, hi, power, curve, night, calm, calmC, &table[0].b};
