@@ -41,7 +41,35 @@ META = [(words(4, 1, 2, 0), words(2, 0, 0, 0)),
 # Lệnh ghi bảng lọc bicubic vào thanh ghi 0xb608-0xb60c. Kernel của Quest cho phép, kernel của máy khoá vùng
 # này nên GPU sẽ báo lỗi. Đây là chỗ duy nhất hai danh sách khoá khác nhau. Đổi thành lệnh trống cùng độ dài.
 BICUBIC = [(words(0x48B60885, 0, 0x3FD093E8, 0x3F4133DC), words(0x70108005, 0, 0x3FD093E8, 0x3F4133DC))]
-PATCH = {"libadreno_uti81.so": META, GLES: BICUBIC, VULKAN: BICUBIC}
+# Bộ dịch shader 24 MB vốn chỉ được nạp khi app gặp hiệu ứng mới đầu tiên, làm khựng đúng lúc đang vẽ. Driver gốc
+# nạp nó từ lúc máy khởi động rồi mọi app dùng chung, nên cho thư viện này nạp kèm. Mục FLAGS chỉ ghi "liên kết
+# ngay", là điều Android luôn làm, nên dùng chỗ đó; tên đặt đè lên một hàm xuất ra mà không ai gọi (bản C2).
+# Hai thư viện có vài hàm trùng tên, nên bộ dịch phải tìm hàm của chính nó trước (DF_SYMBOLIC).
+SPARE = b"\0_ZN15CompilerContextC2EPN12QGPUCompiler7ContextE\0"
+LATE = b"libllvm-q81.so"
+NEEDED, STRTAB, FLAGS, BIND_NOW, SYMBOLIC = 1, 5, 30, 8, 2
+
+
+def dyn(tag, val):
+    return struct.pack("<2Q", tag, val)
+
+
+def preload(d):
+    at = d.find(SPARE)
+    if d.count(SPARE) != 1 or d.count(dyn(FLAGS, BIND_NOW)) != 1:
+        sys.exit("[LOI] không thấy chỗ để nạp sẵn bộ dịch")
+    # bảng tên nằm trong đoạn đầu tiên nên vị trí trong file trùng địa chỉ
+    dynamic = d.find(dyn(FLAGS, BIND_NOW))
+    pos = dynamic
+    while struct.unpack_from("<Q", d, pos)[0] != STRTAB:
+        pos += 16
+    strtab = struct.unpack_from("<Q", d, pos + 8)[0]
+    d = d.replace(dyn(FLAGS, BIND_NOW), dyn(NEEDED, at + 1 - strtab))
+    return d[:at + 1] + LATE + b"\0" + d[at + 2 + len(LATE):]
+
+
+PATCH = {"libadreno_uti81.so": META, GLES: BICUBIC, VULKAN: BICUBIC,
+         "libllvm-q81.so": [(dyn(FLAGS, BIND_NOW), dyn(FLAGS, BIND_NOW | SYMBOLIC))]}
 
 
 def main():
@@ -62,6 +90,8 @@ def main():
             if d.count(old) != 1:
                 sys.exit(f"[LOI] {rel}: không thấy đúng một chỗ cần vá")
             d = d.replace(old, new)
+        if rel == "libllvm-gl0819.so":
+            d = preload(d)
         data[f"system/vendor/lib64/{rel}"] = d
     if BUILD not in data[f"system/vendor/lib64/{GLES}"]:
         sys.exit("[LOI] không phải bản 0819.0")

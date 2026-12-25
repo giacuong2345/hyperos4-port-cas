@@ -1,6 +1,6 @@
 id=cas_gpu819
 name=Driver GPU Qualcomm 0819 cho Mi 10 Ultra
-version=0819.0-1
-versionCode=1
+version=0819.0-2
+versionCode=2
 author=hyperos4-port-cas
 description=OpenGL ES và Vulkan bản 4/2025 cho Adreno 650. Tự tắt nếu máy không khởi động xong.
