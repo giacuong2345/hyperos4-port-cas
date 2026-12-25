@@ -439,11 +439,23 @@ def fingerprint():
     if dex.count(old) != 1:
         die("cas-fod.jar khác bản đã kiểm tra")
     dex[dex.index(old) + 2] = sdk
+    # Lúc rảnh, dịch vụ thức dậy 20 lần mỗi giây chỉ để tắt đốm sáng đang tắt sẵn (đo được 3% một nhân
+    # CPU suốt ngày). Đặt và nhấc ngón đi đường riêng, vòng này chỉ canh ngón giữ quá 3 giây.
+    # const-wide/16 v2, #50 ; invoke-virtual {v0, v13, v2, v3}, Handler.postDelayed
+    old = bytes.fromhex("160232006e40")
+    if dex.count(old) != 1:
+        die("cas-fod.jar khác bản đã kiểm tra (vòng canh)")
+    i = dex.index(old) + 2
+    dex[i:i + 2] = (500).to_bytes(2, "little")
     dex[12:32] = hashlib.sha1(dex[32:]).digest()
     dex[8:12] = zlib.adler32(dex[12:]).to_bytes(4, "little")
     os.makedirs(os.path.dirname(f"{T}/{jar}"), exist_ok=True)
     with zipfile.ZipFile(f"{T}/{jar}", "w", zipfile.ZIP_STORED) as z:
-        z.writestr(zipfile.ZipInfo("classes.dex", (2009, 1, 1, 0, 0, 0)), bytes(dex))
+        # Máy lấy lớp ở file dex đứng trước: lớp đọc cảm ứng nhẹ hơn, xem devices/cas/fod
+        src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "devices/cas/fod")
+        with open(f"{src}/touchframes.dex", "rb") as f:
+            z.writestr(zipfile.ZipInfo("classes.dex", (2009, 1, 1, 0, 0, 0)), f.read())
+        z.writestr(zipfile.ZipInfo("classes2.dex", (2009, 1, 1, 0, 0, 0)), bytes(dex))
     add_meta(T, jar, "system_file")
     copy_new(f"{B}/{rc}", T, rc, "system_file")
 
@@ -1030,12 +1042,25 @@ def framework():
         "SchedBoost", "SchedBoostThread", "SchedBoostAffinity", "QcomSchedBoost", "ProcessManager",
         "MIUIInput", "MiInputBoostRt", "EffectMiSound", "audio_hw_hfp", "audio_hw_primary",
         "audio_hw_extn", "audio_hw_cspl_cal", "msm8974_platform", "hyper_launcher_app", "SkJpegCodec",
-        "MiuiSplitInputMethodImpl", "sensors-hal")))
+        "MiuiSplitInputMethodImpl", "sensors-hal", "flutter", "android_os_HwBinder",
+        "vendor.xiaomi.hardware.micharge@1.0-service", "vendor.hardware.vibratorfeature",
+        "vendor.qti.bluetooth@1.0-ibs_handler", "vendor.qti.bluetooth@1.0-wake_lock")))
     # hyos_spawner ghi ở từng khung hình của màn hình chính; giữ mức thông tin để còn tra lỗi
-    append(prop, "".join(f"log.tag.{t}=I\n" for t in ("hyos_spawner", "EventBus", "MI-SF")))
-    # Hai bộ này báo cùng một cảnh báo vô hại vài lần mỗi giây: nút devfreq chỉ kernel Xiaomi 15 cho
-    # system_server đọc (dùng để gửi thống kê), và chính sách AI không có việc gì để làm
-    append(prop, "".join(f"log.tag.{t}=E\n" for t in ("SceneContextCollector", "AiPolicyService")))
+    append(prop, "".join(f"log.tag.{t}=I\n" for t in (
+        "hyos_spawner", "EventBus", "MI-SF", "VibratorManagerService", "MiuiRefreshRatePolicy",
+        "DisplayContentStubImpl", "MulWinSwitchEventController", "MulWinSwitchEventHandler",
+        "MulWinSwitchDecorViewModel", "MiuiDecorationDot", "MiuiDecorationController",
+        "MiuiFreeformModeGestureHandler", "ActionExecute", "ScrollScenario", "ViewRootImplStubImpl",
+        "UltraFrameworkServiceFactory")))
+    # Ba bộ này báo cùng một cảnh báo vô hại vài lần mỗi giây: nút devfreq chỉ kernel Xiaomi 15 cho
+    # system_server đọc (dùng để gửi thống kê), chính sách AI không có việc gì để làm, và bộ xếp hạng
+    # tiến trình nói nó dùng cách của AOSP (bản Global không có phần riêng của Xiaomi)
+    append(prop, "".join(f"log.tag.{t}=E\n" for t in (
+        "SceneContextCollector", "AiPolicyService", "OomAdjuster")))
+    # Lỗi có sẵn trong app Xiaomi, lặp cả nghìn lần: XmsCore in nguyên vết lỗi mỗi khi đổi màn hình vì
+    # mẫu tên tải từ máy chủ viết sai; ba bộ kia ghi thông tin thường bằng mức lỗi
+    append(prop, "".join(f"log.tag.{t}=F\n" for t in (
+        "captain", "PowerInsight_CpuProcessor", "VibratorManagerServiceImpl", "MiuiBatteryStatsService")))
 
     # Android nhớ khai báo của app theo fingerprint các phân vùng. Mọi file trong ROM cùng
     # ngày 2009, nên khi flash đè mà mã không đổi, app đã thay vẫn chạy bằng khai báo cũ.
