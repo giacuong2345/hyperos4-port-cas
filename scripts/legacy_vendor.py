@@ -471,6 +471,98 @@ def fingerprint():
     log(f"dịch vụ vân tay cas-fod chuyển sang SDK {sdk}, {len(lines)} luật SELinux")
 
 
+def rename_strings(d, at, names):
+    """Thay chuỗi trong một bảng chuỗi UTF-8 của resources.arsc, trả về bảng mới."""
+    kind, head, size, count, styles, flags, start, _ = struct.unpack_from("<HHIIIIII", d, at)
+    if kind != 1 or styles or not flags & 0x100:
+        die("bảng chuỗi của overlay không đúng dạng đã kiểm tra")
+    offsets, body, seen = [], bytearray(), set()
+    for i in range(count):
+        p = at + start + struct.unpack_from("<I", d, at + head + 4 * i)[0]
+        p += 2 if d[p] & 0x80 else 1
+        n = d[p]
+        p += 1
+        if n & 0x80:
+            n = (n & 0x7f) << 8 | d[p]
+            p += 1
+        text = bytes(d[p:p + n]).decode()
+        if text in names:
+            seen.add(text)
+            text = names[text]
+        offsets.append(len(body))
+        raw = text.encode()
+        for n in (len(text.encode("utf-16-le")) // 2, len(raw)):
+            body += bytes((n,)) if n < 0x80 else bytes((n >> 8 | 0x80, n & 0xff))
+        body += raw + b"\0"
+    if seen != set(names):
+        die(f"overlay không có {set(names) - seen}")
+    body += bytes(-len(body) % 4)
+    table = struct.pack(f"<{count}I", *offsets)
+    # cờ 1 = đã xếp theo thứ tự, không còn đúng sau khi đổi tên
+    return struct.pack("<HHIIIIII", kind, head, head + len(table) + len(body), count, 0,
+                       flags & ~1, head + len(table), 0) + table + body, size
+
+
+def doze():
+    """HyperOS 4 dùng MiuiDozeService để bật màn hình khi chạm vân tay lúc máy đang tắt, và khai tên
+    nó trong DevicesAndroidOverlay của máy nguồn. File đó đã được thay bằng bản của cas (có tai thỏ,
+    góc bo của cas) vốn còn ghi tên dịch vụ của HyperOS 3, nên chạm vào mà màn hình không sáng.
+    Bản của cas cũng không khai cờ hình nền màn hình chờ vì HyperOS 3 để sẵn là bật, HyperOS 4 thì tắt;
+    mượn chỗ của một mục thừa, FrameworksResCommon_Sys đã khai cùng giá trị."""
+    old, new = "com.android.systemui.doze.DozeService", "com.android.keyguard.doze.MiuiDozeService"
+    if not dex_has(f"{T}/system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk",
+                   f"L{new.replace('.', '/')};".encode()):
+        die(f"SystemUI không có {new}")
+    apk = f"{T}/product/overlay/DevicesAndroidOverlay.apk"
+    with open(apk, "rb") as f:
+        a = f.read()
+    with zipfile.ZipFile(apk) as z:
+        info = z.getinfo("resources.arsc")
+        d = z.read(info)
+    if info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 8:
+        die("resources.arsc của DevicesAndroidOverlay không còn nằm nguyên trong APK")
+    # bảng chuỗi chung ngay sau phần đầu, rồi tới gói; trong gói có bảng tên riêng
+    pool, size = rename_strings(d, 12, {f"com.android.systemui/{old}": f"com.android.systemui/{new}"})
+    pkg = d[12 + size:]
+    kind, _, length = struct.unpack_from("<HHI", pkg)
+    if kind != 0x200 or length != len(pkg):
+        die("DevicesAndroidOverlay có nhiều hơn một gói")
+    at = struct.unpack_from("<I", pkg, 276)[0]
+    keys, size = rename_strings(pkg, at, {"config_dozeAlwaysOnDisplayAvailable":
+                                          "config_dozeSupportsAodWallpaper"})
+    pkg = bytearray(pkg[:at] + keys + pkg[at + size:])
+    struct.pack_into("<I", pkg, 4, len(pkg))
+    d = d[:4] + struct.pack("<I", 12 + len(pool) + len(pkg)) + d[8:12] + pool + pkg
+
+    name, extra = struct.unpack_from("<HH", a, info.header_offset + 26)
+    start = info.header_offset + 30 + name + extra
+    eocd = a.rfind(b"PK\5\6")
+    directory = struct.unpack_from("<I", a, eocd + 16)[0]
+    grow = len(d) - info.file_size
+    out = bytearray(a[:start] + d + a[start + info.file_size:])
+    struct.pack_into("<I", out, eocd + grow + 16, directory + grow)
+    fields = struct.pack("<III", zlib.crc32(d), len(d), len(d))
+    out[info.header_offset + 14:info.header_offset + 26] = fields
+    p = directory + grow
+    while out[p:p + 4] == b"PK\1\2":     # các file nằm sau bị đẩy lùi đúng phần tăng thêm
+        offset = struct.unpack_from("<I", out, p + 42)[0]
+        if offset == info.header_offset:
+            out[p + 16:p + 28] = fields
+        elif offset > info.header_offset:
+            struct.pack_into("<I", out, p + 42, offset + grow)
+        p += 46 + sum(struct.unpack_from("<HHH", out, p + 28))
+    if start % 4 or grow % 4 or p != eocd + grow:
+        die("DevicesAndroidOverlay không đúng dạng đã kiểm tra")
+    with open(apk + ".tmp", "wb") as f:
+        f.write(out)
+    shutil.copymode(apk, apk + ".tmp")
+    os.replace(apk + ".tmp", apk)
+    with zipfile.ZipFile(apk) as z:
+        if z.testzip() or z.read("resources.arsc") != d:
+            die("DevicesAndroidOverlay sau khi vá không đọc lại được")
+    log("vân tay khi màn hình tắt: dùng MiuiDozeService của HyperOS 4")
+
+
 def camera():
     """Thư viện hệ thống mà app camera của ROM gốc cần nhưng HyperOS 4 đã bỏ."""
     for name in ("libmialgo_ai_vision.so", "libMNN.so"):
@@ -1082,6 +1174,7 @@ ueventd()
 storage_key()
 bootlog()
 fingerprint()
+doze()
 camera()
 vibrator()
 vulkan()
