@@ -64,6 +64,11 @@ product: -persist.sys.mtmr.vippagecache.enable
 product: -persist.sys.mtmr.dfx.enable
 product: -persist.sys.llm.enable
 product: -persist.sys.llm.dfx.enable
+# SmartCache thay cho MGLRU trên kernel của Xiaomi 15: init thấy thuộc tính này thì ghi 0 vào
+# lru_gen/enabled. Streak không có SmartCache, để nguyên là mất MGLRU mà không được gì thay.
+product: -persist.sys.stability.SmartCacheEnable
+product: -persist.sys.stability.MultiCacheEnable
+product: -persist.sys.stability.dmabuf
 product: -persist.sys.power_soc_computing_optimization
 
 # Phần cứng cas không có: eSIM, bộ chỉnh ăng-ten Wi-Fi, thu âm OZO, NFC của ST

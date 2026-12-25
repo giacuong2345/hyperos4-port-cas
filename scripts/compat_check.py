@@ -208,6 +208,8 @@ def main():
         errors.append("ro.millet.netlink khác 29: không đóng băng được app nền")
     if prop(props, "debug.config.media.video.server.support") == "true":
         errors.append("hộp công cụ video chờ dịch vụ vendor không có: nút tăng cường không tác dụng")
+    if prop(props, "persist.sys.stability.SmartCacheEnable") == "true":
+        errors.append("SmartCache bật: init tắt MGLRU của kernel Streak lúc mở máy")
     for key in ("ro.miui.affinity.sfui", "ro.miui.affinity.sfre", "debug.media.video.chipset",
                 "aaudio.mmap_policy", "ro.odm.build.media_performance_class"):
         if prop(props, key):
