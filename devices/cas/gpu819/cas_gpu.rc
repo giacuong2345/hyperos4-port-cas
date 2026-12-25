@@ -1,0 +1,55 @@
+# ROM có hai driver GPU: bản 0819.0 (4/2025, hậu tố adr819) và bản gốc của cas (adreno).
+# Lúc khởi động mà phần vẽ màn hình sập 3 lần thì máy ghi nhớ bản dựng này là hỏng rồi khởi động lại bằng driver
+# gốc. Khởi động dở dang 3 lần liên tiếp (treo ở logo) thì lần thứ tư cũng dùng driver gốc. Cài bản ROM khác thì
+# driver mới được thử lại.
+# Tự chọn driver gốc: su -c 'setprop persist.sys.cas.gpu_goc 1; reboot' (đổi 1 thành 0 để dùng lại bản mới).
+
+# Sự kiện này nằm giữa lúc đọc xong persist.* và lúc zygote chạy. ro.* chỉ đặt được một lần nên hai dòng của
+# khối cuối không có tác dụng khi một khối ở trên đã chạy.
+on load-bpf-programs && property:persist.sys.cas.gpu_goc=1
+    setprop ro.hardware.egl adreno
+    setprop ro.hardware.vulkan adreno
+
+on load-bpf-programs && property:persist.sys.cas.gpu_hong=@BUILD@
+    setprop ro.hardware.egl adreno
+    setprop ro.hardware.vulkan adreno
+
+on load-bpf-programs && property:persist.sys.cas.gpu_lan=@BUILD@.3
+    setprop persist.sys.cas.gpu_hong @BUILD@
+    setprop ro.hardware.egl adreno
+    setprop ro.hardware.vulkan adreno
+
+on load-bpf-programs
+    setprop ro.hardware.egl adr819
+    setprop ro.hardware.vulkan adr819
+    setprop sys.cas.gpu_sap 0
+    setprop persist.sys.cas.gpu_lan @BUILD@.1
+
+# Điều kiện của mọi khối được xét trước khi chạy khối đầu tiên, nên mỗi lần khởi động chỉ tăng một.
+on load-bpf-programs && property:persist.sys.cas.gpu_lan=@BUILD@.1
+    setprop persist.sys.cas.gpu_lan @BUILD@.2
+
+on load-bpf-programs && property:persist.sys.cas.gpu_lan=@BUILD@.2
+    setprop persist.sys.cas.gpu_lan @BUILD@.3
+
+# Đếm số lần sập. Phải thấy nó chạy lại rồi mới đếm lần kế tiếp, vì trạng thái restarting kéo dài vài giây.
+on property:init.svc.surfaceflinger=restarting && property:sys.cas.gpu_sap=0
+    setprop sys.cas.gpu_sap 0-1
+
+on property:init.svc.surfaceflinger=running && property:sys.cas.gpu_sap=0-1
+    setprop sys.cas.gpu_sap 1
+
+on property:init.svc.surfaceflinger=restarting && property:sys.cas.gpu_sap=1
+    setprop sys.cas.gpu_sap 1-2
+
+on property:init.svc.surfaceflinger=running && property:sys.cas.gpu_sap=1-2
+    setprop sys.cas.gpu_sap 2
+
+on property:init.svc.surfaceflinger=restarting && property:sys.cas.gpu_sap=2 && property:ro.hardware.egl=adr819
+    setprop sys.cas.gpu_sap 3
+    setprop persist.sys.cas.gpu_hong @BUILD@
+    setprop sys.powerctl reboot,cas_gpu
+
+on property:sys.boot_completed=1
+    setprop sys.cas.gpu_sap xong
+    setprop persist.sys.cas.gpu_lan 0

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ghép system Android 17 (chỉ 64-bit) với vendor gốc Xiaomi đời cũ của cas.
 
-legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy> <NQNfcNci.apk> <thư mục AI> <thư mục xoá phông>
+legacy_vendor.py <cây ROM nguồn> <cây ROM gốc> <thư mục launcher đã build> <thư mục policy> <NQNfcNci.apk> <thư mục AI> <thư mục xoá phông> <thư mục driver GPU>
 Cây có dạng <cây>/<phân vùng>/... và <cây>/config/<phân vùng>_{fs_config,file_contexts}.
 Mỗi bước dừng build nếu không tìm thấy thứ cần sửa, để không ra ROM sửa dở.
 """
@@ -22,9 +22,10 @@ import zlib
 import patch_camera
 import tune_video
 
-T, B, LAUNCHERS, POLICY, NFC_APK, AI, BLUR = sys.argv[1:8]
+T, B, LAUNCHERS, POLICY, NFC_APK, AI, BLUR, GPU = sys.argv[1:9]
 V = f"{B}/vendor"
 LABEL = "u:object_r:%s:s0"
+BUILD = os.environ.get("BUILD_ID") or str(int(time.time()))   # port.sh đặt, trùng với tên zip
 
 # Dịch vụ 32-bit không có bản 64-bit. Tắt cả file init lẫn khai báo VINTF: để
 # sót khai báo thì system_server sẽ chờ mãi một dịch vụ không bao giờ chạy.
@@ -609,6 +610,38 @@ def vulkan():
     log("vá driver Vulkan: framebuffer không còn giữ render pass đã huỷ")
 
 
+def gpu():
+    """Driver OpenGL ES và Vulkan 4/2025 nằm cạnh driver 2021 của cas; cas_gpu.rc chọn bản nào được nạp và tự
+    quay về bản cũ khi máy không vẽ được màn hình. OpenCL, C2D, camera và video vẫn dùng bộ cũ."""
+    names = sorted(os.path.relpath(os.path.join(d, f), GPU) for d, _, fs in os.walk(GPU) for f in fs)
+    if len(names) != 9 or "egl/libEGL_adr819.so" not in names or "hw/vulkan.adr819.so" not in names:
+        die(f"driver GPU mới không đủ file: {names}")
+    for name in names:
+        if os.path.lexists(f"{V}/lib64/{name}"):
+            die(f"vendor đã có {name}")
+        copy_new(f"{GPU}/{name}", B, f"vendor/lib64/{name}", "same_process_hal_file")
+    append(f"{V}/etc/selinux/vendor_file_contexts",
+           "\n" + "".join("/vendor/lib64/" + n.replace(".", r"\.") + f" {LABEL % 'same_process_hal_file'}\n"
+                          for n in names))
+    # init đặt hai giá trị này theo cas_gpu.rc, nên không được có sẵn trong build.prop
+    for key in ("egl", "vulkan"):
+        if sub(f"{V}/build.prop", rf"^ro\.hardware\.{key}=adreno\n", "") != 1:
+            die(f"ro.hardware.{key} khai nhiều lần")
+    for tree in (T, B):
+        for part in ("system/system", "system/system/etc", "system_ext/etc", "product/etc", "mi_ext/etc", "vendor", "odm/etc"):
+            path = f"{tree}/{part}/build.prop"
+            if os.path.isfile(path) and re.search(r"^ro\.hardware\.(egl|vulkan)=", read(path), re.M):
+                die(f"{path} đặt sẵn driver GPU")
+    if "trigger load-bpf-programs" not in read(f"{T}/system/system/etc/init/hw/init.rc"):
+        die("init.rc không còn sự kiện load-bpf-programs, driver GPU sẽ không được chọn")
+    src = os.path.join(os.path.dirname(POLICY.rstrip("/")), "gpu819", "cas_gpu.rc")
+    rc = "system_ext/etc/init/cas_gpu.rc"
+    copy_new(src, T, rc, "system_file")
+    if sub(f"{T}/{rc}", "@BUILD@", BUILD) != 9:
+        die("cas_gpu.rc khác bản đã kiểm tra")
+    log("driver GPU 0819.0, giữ driver gốc để tự quay về")
+
+
 def codecs():
     """Bảng codec của cas chỉ khai bộ giải mã phần cứng bằng tên OMX. Android 17 bỏ OMX
     nên cả bộ c2.qti.* bị ẩn ("not found in xml") và mọi video chạy bằng CPU. Khai
@@ -953,12 +986,11 @@ def framework():
 
     # Android nhớ khai báo của app theo fingerprint các phân vùng. Mọi file trong ROM cùng
     # ngày 2009, nên khi flash đè mà mã không đổi, app đã thay vẫn chạy bằng khai báo cũ.
-    build = os.environ.get("BUILD_ID") or str(int(time.time()))   # port.sh đặt, trùng với tên zip
     sub(f"{T}/system_ext/etc/build.prop",
-        r"^(ro\.system_ext\.build\.fingerprint=[^:\n]+:[^:\n]+):(user/)", rf"\1.{build}:\2")
+        r"^(ro\.system_ext\.build\.fingerprint=[^:\n]+:[^:\n]+):(user/)", rf"\1.{BUILD}:\2")
     for part in ("system/system/build.prop", "product/etc/build.prop"):   # cho AIService, xem ai()
-        sub(f"{T}/{part}", r"^(ro\.build\.display\.id=.+)$", rf"\1.{build}")
-    log(f"mã bản dựng: {build}")
+        sub(f"{T}/{part}", r"^(ro\.build\.display\.id=.+)$", rf"\1.{BUILD}")
+    log(f"mã bản dựng: {BUILD}")
 
 
 sepolicy()
@@ -975,6 +1007,7 @@ fingerprint()
 camera()
 vibrator()
 vulkan()
+gpu()
 codecs()
 wakelock()
 atfwd()

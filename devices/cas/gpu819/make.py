@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Đóng gói driver GPU Qualcomm 0819.0 (4/2025) thành module KernelSU cho cas.
+"""Sửa driver GPU Qualcomm 0819.0 (4/2025) của Meta Quest 2 cho cas.
 
-make.py <thư mục lib64 của vendor Meta Quest 2> <file zip ra>
+make.py <thư mục từ fetch_gpu.py> <file zip ra>    module KernelSU, thay driver của máy
+make.py <thư mục từ fetch_gpu.py> <thư mục ra>     để đưa vào vendor/lib64, nằm cạnh driver của máy
 
 Nguồn: firmware Quest 2 bản 52371960023100150 (Android 14), phân vùng vendor. Quest 2 cũng là kona với
 Adreno 650, kernel 4.19 và cấp bộ nhớ qua ION như cas.
@@ -21,6 +22,13 @@ RENAME = {   # cùng độ dài để thay thẳng trong bảng tên
     b"libadreno_utils.so": b"libadreno_uti81.so",
     b"libllvm-glnext.so": b"libllvm-gl0819.so",
     b"libllvm-qgl.so": b"libllvm-q81.so",
+}
+BESIDE = {   # tên khi nằm cạnh driver của máy; hậu tố adr819 là giá trị của ro.hardware.egl và ro.hardware.vulkan
+    b"eglSubDriverAndroid.so": b"eglSubDriverAdr0819.so",
+    b"libEGL_adreno.so": b"libEGL_adr819.so",
+    b"libGLESv1_CM_adreno.so": b"libGLESv1_CM_adr819.so",
+    b"libGLESv2_adreno.so": b"libGLESv2_adr819.so",
+    b"vulkan.adreno.so": b"vulkan.adr819.so",
 }
 GLES = "egl/libGLESv2_adreno.so"
 VULKAN = "hw/vulkan.adreno.so"
@@ -72,15 +80,15 @@ PATCH = {"libadreno_uti81.so": META, GLES: BICUBIC, VULKAN: BICUBIC,
          "libllvm-q81.so": [(dyn(FLAGS, BIND_NOW), dyn(FLAGS, BIND_NOW | SYMBOLIC))]}
 
 
-def main():
-    src, out = sys.argv[1:3]
+def convert(src, names):
+    """Trả về {tên trong lib64: nội dung đã sửa}."""
     data = {}
     for rel in FILES:
         with open(f"{src}/{rel}", "rb") as f:
             d = f.read()
         if d[:5] != b"\x7fELF\x02":
             sys.exit(f"[LOI] {rel} không phải thư viện 64-bit")
-        for old, new in RENAME.items():
+        for old, new in names.items():
             d = d.replace(b"\0" + old + b"\0", b"\0" + new + b"\0")
             if old in d:
                 sys.exit(f"[LOI] {rel}: còn sót tên {old.decode()}")
@@ -92,9 +100,23 @@ def main():
             d = d.replace(old, new)
         if rel == "libllvm-gl0819.so":
             d = preload(d)
-        data[f"system/vendor/lib64/{rel}"] = d
-    if BUILD not in data[f"system/vendor/lib64/{GLES}"]:
-        sys.exit("[LOI] không phải bản 0819.0")
+        if rel == GLES and BUILD not in d:
+            sys.exit("[LOI] không phải bản 0819.0")
+        for old, new in names.items():
+            rel = rel.replace(old.decode(), new.decode())
+        data[rel] = d
+    return data
+
+
+def main():
+    src, out = sys.argv[1:3]
+    if not out.endswith(".zip"):
+        for rel, d in convert(src, {**RENAME, **BESIDE}).items():
+            os.makedirs(os.path.dirname(f"{out}/{rel}"), exist_ok=True)
+            with open(f"{out}/{rel}", "wb") as f:
+                f.write(d)
+        return
+    data = {f"system/vendor/lib64/{rel}": d for rel, d in convert(src, RENAME).items()}
     sums = "".join(f"{hashlib.sha256(d).hexdigest()}  {n}\n" for n, d in data.items())
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name in sorted(os.listdir(f"{HERE}/module")):
