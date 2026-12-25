@@ -14,9 +14,9 @@ const float TARGET_Y = 200;
 // Sắc da đích theo độ sáng: trung vị da của mười một ảnh chân dung mẫu, vùng tối và vừa theo
 // ảnh máy chụp có da trung tính, ấm nhẹ.
 const float TONE_Y[] = {60, 100, 143, 163, 180, 198, 215, 255};
-// Sắc nghiêng hồng hơn vàng một chút: sắc da được ưa chuộng ở khoảng 49 tới 52 độ trong CIELAB.
-const float TONE_B[] = {-11.5f, -15.5f, -16.7f, -16.7f, -15.6f, -14, -12, -4};
-const float TONE_R[] = {16.5f, 20.5f, 21.8f, 21, 19.8f, 17.8f, 14.5f, 5};
+// Sắc ấm, vẫn trong khoảng da tự nhiên (khoảng 53 tới 56 độ trong CIELAB).
+const float TONE_B[] = {-12.3f, -16.8f, -18.4f, -18.5f, -17.5f, -15.9f, -13.6f, -4.4f};
+const float TONE_R[] = {16.8f, 20.8f, 22.1f, 21.3f, 20.1f, 18.1f, 14.8f, 5};
 float tone(const float *t, float y) {
     int i = 0;
     while (i < 6 && y > TONE_Y[i + 1]) i++;
@@ -401,11 +401,12 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     for (int i = 0; i < 256; i++) around[i] = .4f * need * step((float)i, 12, 95) * (1 - step((float)i, 120, 215));
     // Phần lớn việc chỉnh màu là dời cả mảng da như nhau, nhờ vậy má hồng và khối mặt còn nguyên.
     const float bGap = tone(TONE_B, mean + glow) - (float)(bs0 / yw), rGap = tone(TONE_R, mean + glow) - (float)(rs0 / yw);
-    const float bAll = bGap < 0 ? bGap * .15f : bGap;  // da vốn trắng lạnh thì không kéo vàng
+    const float bAll = bGap < 0 ? bGap * .5f : bGap;  // da vốn trắng lạnh thì chỉ ấm lên một nửa, không ép vàng
     const float rAll = rGap < 0 ? rGap * .6f : bGap < 0 ? rGap * .15f : rGap;   // da ửng đỏ thì dịu bớt, không xoá hẳn
     // Da lệch hẳn màu (đèn vàng, đèn xanh) thì kéo mạnh hơn da chỉ hơi khác.
     const float pull = .45f + .25f * step(std::hypot(bGap, rGap), 5, 12);
     const float open = .12f + .4f * step(glow, 10, 35);   // nâng nhiều thì phần tối của mặt cũng phải sáng theo
+    const Plane yLip = smooth(Y, L, W, H, std::max(1, s / 70)), bLip = smooth(B, L, W, H, std::max(1, s / 40)), rLip = smooth(R, L, W, H, std::max(1, s / 40));
     Plane dY(N), dB(N), dR(N);
     for (size_t k = 0; k < N; k++) {
         // Nâng sáng theo tỉ lệ: lông mày, mắt, sợi tóc tối hơn da quanh nó thì nâng ít đi tương
@@ -429,16 +430,18 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         const float same = 1 - step(std::hypot(eb, er), 2, 11);
         const float blush = person && er < 0 ? .5f : 1;   // má hồng, da ửng thì giữ
         const float out = yLow[k] + dY[k], tint = .2f, all = (.35f + .3f * step(pull, .45f, .7f) + (.65f - .3f * step(pull, .45f, .7f)) * same) * (.45f + .55f * lit) * pull;
-        dB[k] = m * (.55f * same * eb + tint * same * std::max(tone(TONE_B, out) - bLow[k], -2.f) + all * bAll);
+        dB[k] = m * (.55f * same * eb + tint * same * std::max(tone(TONE_B, out) - bLow[k], -4.f) + all * bAll);
         dR[k] = m * (.55f * same * blush * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 1.f : 12.f) + all * rAll);
         if (lip > 0) {
-            // Môi sáng lên thì màu lên theo, không thì trông bạc. Môi nhợt thêm chút hồng; môi đã
-            // đậm hoặc có son giữ nguyên.
+            // Môi thâm so với da quanh nó thì sáng lên một phần, theo tỉ lệ nên nếp môi còn nguyên.
+            dY[k] += lip * std::clamp((.8f * (yLow[k] + lift) - yLip[k]) * .4f, 0.f, 16.f) * std::min(Y[k] / std::max(yLip[k], 1.f), 1.15f);
+            // Môi sáng lên thì màu lên theo, không thì trông bạc. Môi đã đậm màu (có son) chỉ chỉnh nhẹ.
             const float c = std::hypot(B[k], R[k]) / std::max(Y[k], 40.f), pale = 1 - step(c, .3f, .5f);
             const float gain = std::min((Y[k] + dY[k]) / std::max(Y[k], 40.f), 1.25f) * (1 + .09f * pale) - 1;
-            const float rosy = .5f * pale * std::clamp(-.4f * R[k] - B[k], 0.f, 8.f);   // bớt ngả nâu vàng
-            dR[k] += lip * std::clamp(gain * R[k], 0.f, 12.f);
-            dB[k] += lip * (std::clamp(gain * B[k], -6.f, 6.f) + rosy);
+            // Dời sắc môi về đỏ cam, tính theo cả mảng môi để không loang.
+            const float want = -.56f * rLip[k] - bLip[k], warm = (.28f + .22f * pale) * std::clamp(want, -13.f, 3.f);
+            dR[k] += lip * std::clamp(.6f * gain * R[k], 0.f, 8.f);
+            dB[k] += lip * (std::clamp(gain * B[k], -6.f, 6.f) + warm);
         }
         M[k] = std::max(m, .05f * lip);   // môi vẫn được ghi ra, vân gần như nguyên
     }
