@@ -954,6 +954,46 @@ def other_chips():
     log(f"bỏ thứ của chip khác: ảnh máy ảo SM8750, {n} tệp QNN cho Hexagon V68+, {', '.join(old) or 'không có VNDK thừa'}")
 
 
+def compositor():
+    """Xiaomi 15 có phần mở rộng HWC (IMiHwcExtension) để che màn hình khi app cấm chụp. Vendor của cas
+    không có, nên mỗi khung hình SurfaceFlinger lại thử, không được, ghi hai dòng log (120 dòng mỗi giây)
+    và không nhớ kết quả. Cho setPrivacyMode thoát ngay ở chỗ nó vẫn thoát khi không có màn hình."""
+    lib = f"{T}/system_ext/lib64/libmisurfaceflinger.so"
+    with open(lib, "rb") as f:
+        d = bytearray(f.read())
+    if b"MiHwcExtension" not in d:
+        die("libmisurfaceflinger.so không còn gọi MiHwcExtension, xem lại compositor()")
+    if subprocess.run(["grep", "-rqi", "hwcext", f"{V}/etc/vintf"]).returncode != 1:
+        die("vendor có MiHwcExtension, không được tắt setPrivacyMode")
+    shoff, = struct.unpack_from("<Q", d, 40)
+    size, count = struct.unpack_from("<HH", d, 58)
+    sections = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * size) for i in range(count)]
+    dynsym = next(s for s in sections if s[1] == 11)
+    names = sections[dynsym[6]][4]
+    want = b"_ZN7android20MiSurfaceFlingerImpl14setPrivacyModeEPKNS_17compositionengine6OutputE\0"
+    at = None
+    for o in range(dynsym[4], dynsym[4] + dynsym[5], 24):
+        name, _, _, shndx, value, length = struct.unpack_from("<IBBHQQ", d, o)
+        if shndx and d.startswith(want, names + name):
+            text = sections[shndx]
+            at, end = value - text[3] + text[4], value - text[3] + text[4] + length
+    if at is None:
+        die("libmisurfaceflinger.so không còn setPrivacyMode")
+    # cbz x1, <đoạn trả thanh ghi> -> b <đoạn trả thanh ghi>
+    hits = [o for o in range(at, at + 48, 4) if struct.unpack_from("<I", d, o)[0] & 0xFF80001F == 0xB4000001]
+    if len(hits) != 1:
+        die(f"setPrivacyMode có {len(hits)} chỗ kiểm tra màn hình, phải là 1")
+    step = struct.unpack_from("<I", d, hits[0])[0] >> 5 & 0x3FFFF
+    if hits[0] + step * 4 >= end:
+        die("setPrivacyMode nhảy ra ngoài hàm")
+    struct.pack_into("<I", d, hits[0], 0x14000000 | step)
+    with open(lib + ".tmp", "wb") as f:   # không ghi đè tại chỗ, xem write()
+        f.write(d)
+    shutil.copymode(lib, lib + ".tmp")
+    os.replace(lib + ".tmp", lib)
+    log("SurfaceFlinger không còn gọi phần mở rộng HWC của Xiaomi 15 ở mỗi khung hình")
+
+
 def framework():
     # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
     # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
@@ -983,6 +1023,13 @@ def framework():
     if "ro.gps.loc_sys_service.skip=" not in read(f"{T}/system_ext/etc/init/loc_sys_service.rc"):
         die("loc_sys_service.rc đã đổi cách tắt")
     append(prop, "ro.gps.loc_sys_service.skip=true\n")
+
+    # Nhật ký thường lệ ghi theo từng lần chạm, từng khung cuộn và mỗi lần mở tiếng (đo trong log của máy).
+    # Cảnh báo và lỗi vẫn ghi; muốn xem lại thì setprop log.tag.<tên> V.
+    append(prop, "".join(f"log.tag.{t}=W\n" for t in (
+        "SchedBoost", "SchedBoostThread", "SchedBoostAffinity", "QcomSchedBoost", "ProcessManager",
+        "MIUIInput", "MiInputBoostRt", "EffectMiSound", "audio_hw_hfp", "audio_hw_primary",
+        "audio_hw_extn", "audio_hw_cspl_cal", "msm8974_platform")))
 
     # Android nhớ khai báo của app theo fingerprint các phân vùng. Mọi file trong ROM cùng
     # ngày 2009, nên khi flash đè mà mã không đổi, app đã thay vẫn chạy bằng khai báo cũ.
@@ -1019,4 +1066,5 @@ props()
 boot()
 ai()
 other_chips()
+compositor()
 framework()
