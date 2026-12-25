@@ -2,6 +2,7 @@
 // Ảnh NV12/NV21, sửa tại chỗ. Vùng da tìm theo màu của chính ảnh, không dùng mạng tách người
 // (mạng đó bỏ sót tay, chân khi trong ảnh không có mặt).
 #include "skin.h"
+#include "strand.h"
 
 #include <algorithm>
 #include <cmath>
@@ -306,6 +307,10 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     area = 0;
     for (float m : M) area += m;
     area /= N;
+    // Tóc nâu, tóc nhuộm trùng màu da: mảng nhiều sợi mà mạng không chắc là da thì không phải da.
+    const Plane hair = Strands(yp, ys, w, h, q, W, H);
+    if (ai)
+        for (size_t k = 0; k < N; k++) M[k] *= 1 - hair[k] * (1 - step(P[k], .75f, .95f));
     // Đốm nằm lọt giữa mảng da (lông tay, vùng hơi khác màu) cũng là da.
     Plane full(M);
     if (face)
@@ -427,7 +432,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Phần bóng giữ độ tối: bóng tạo ra khối tay, khối mặt.
         const float lit = step(yLow[k], .5f * mean, 1.02f * mean);
         const float lift = glow * (open + (1 - open) * lit) * (1 - step(std::max(yLow[k], Y[k]), 185, 238)) * rel * std::sqrt(rel);
-        const float fine = Y[k] - yFine[k], soft = soften * fine * (1 - step(std::fabs(fine), 9, 20));
+        // Lông mày, lông tay tối hơn da quanh nó: làm mịn da thì chừa ra.
+        const float fine = Y[k] - yFine[k], far1 = std::fabs(fine), soft = soften * fine * (1 - hair[k]) * (1 - (fine < 0 ? step(far1, 4, 10) : step(far1, 9, 20)));
         // Môi sáng lên ít hơn da để còn độ đậm.
         dY[k] = .6f * lip * lift + m * (lift - soft - (.1f + .5f * level) * (1 - .6f * flat) * blot * (.4f + .6f * lit) -
                                 (.05f * level * lit * (1 - flat) - .24f * flat) * shade);
@@ -486,7 +492,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             const float u = std::clamp((x + .5f) / q - .5f, 0.f, W - 1.001f);
             ix[x] = (int)u; fx[x] = u - ix[x];
         }
-        std::vector<float> lm(W), ld(W), lb(W), lr(W), ly(W);
+        std::vector<float> lm(W), ld(W), lb(W), lr(W), ly(W), lh(W);
         for (int y = r0 * 2; y < r1 * 2; y++) {
             const float v = std::clamp((y + .5f) / q - .5f, 0.f, H - 1.001f);
             const int j = (int)v; const float f = v - j;
@@ -496,6 +502,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
                 lm[x] = M[a + x] * (1 - f) + M[b + x] * f; any |= lm[x] > .004f || need > .5f || castR > .5f;
                 ld[x] = dY[a + x] * (1 - f) + dY[b + x] * f;
                 ly[x] = Y[a + x] * (1 - f) + Y[b + x] * f;
+                lh[x] = hair[a + x] * (1 - f) + hair[b + x] * f;
                 lb[x] = dB[a + x] * (1 - f) + dB[b + x] * f;
                 lr[x] = dR[a + x] * (1 - f) + dR[b + x] * f;
             }
@@ -509,7 +516,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
                 }
                 const float base = ly[i] * (1 - g) + ly[i + 1] * g, t = p[x] - base, e = std::fabs(t);
                 // Vân nhỏ dịu đi hơn nửa nhưng không xoá hẳn để da khỏi như nhựa; mép mạnh giữ nguyên.
-                const float k = regrow * (1 - step(e, 4, 9)) - soften * (1 - step(e, 10, 22));
+                // Sợi lông là nét tối mảnh trên da, cũng giữ.
+                const float k = regrow * (1 - step(e, 4, 9)) - soften * (1 - (lh[i] * (1 - g) + lh[i + 1] * g)) * (1 - (t < 0 ? step(e, 5, 12) : step(e, 10, 22)));
                 float add = m * k * t;
                 if (!pore.empty()) {
                     // Da ở vùng sáng vừa hiện vân rõ nhất; chỗ bóng và chỗ gần cháy thì ít.

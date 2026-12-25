@@ -5,6 +5,7 @@
 // Ảnh mềm cả khung (ống 2x, 5x lúc thiếu sáng hay lệch nét chút ít) được kéo nét ở tầm rộng hơn trước đó.
 #include "enhance.h"
 #include "enhance_gpu.h"
+#include "strand.h"
 
 #include <algorithm>
 #include <cmath>
@@ -50,6 +51,26 @@ void box(Plane &a, int w, int h, int r) {
             sum[x] += in[x] - out[x];
         }
     }
+}
+
+// Lọc nhiễu dọc theo sợi, như bộ lọc xoay theo mép trong bài "Handheld Multi-Frame Super-Resolution" (Google, 2019):
+// trung bình năm điểm trên đường đi qua (x, y) theo hướng sợi, nên các sợi cạnh nhau không dính vào nhau.
+float glide(const float *s, int w, int x, float c2, float s2) {
+    const float len = std::sqrt(c2 * c2 + s2 * s2);
+    if (len < .05f) return s[x];
+    c2 /= len; s2 /= len;
+    const float c = std::sqrt(std::max(.5f * (1 + c2), 0.f)), n = std::copysign(std::sqrt(std::max(.5f * (1 - c2), 0.f)), s2);
+    float sum = .28f * s[x];
+    for (int i = 1; i <= 2; i++) {
+        const float u = i * 1.3f * c, v = i * 1.3f * n, fx = u - std::floor(u), fy = v - std::floor(v);
+        const int dx = (int)std::floor(u), dy = (int)std::floor(v);
+        auto at = [&](int j, int k) { return s[(ptrdiff_t)k * w + std::clamp(x + j, 0, w - 1)]; };
+        // điểm đối xứng qua (x, y) dùng cùng hệ số
+        const float a = (at(dx, dy) + at(-dx, -dy)) * (1 - fx) + (at(dx + 1, dy) + at(-dx - 1, -dy)) * fx;
+        const float b = (at(dx, dy + 1) + at(-dx, -dy - 1)) * (1 - fx) + (at(dx + 1, dy + 1) + at(-dx - 1, -dy - 1)) * fx;
+        sum += (i == 1 ? .23f : .13f) * (a * (1 - fy) + b * fy);
+    }
+    return sum;
 }
 
 struct Shift { int8_t b, r; };
@@ -315,14 +336,14 @@ void tidy(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, int cb) {
 void EnhanceCpu(const EnhanceJob &job) {
     uint8_t *const yp = job.y, *const uv = job.uv;
     const int ys = job.ys, uvs = job.uvs, w = job.w, h = job.h, q = job.q, W = job.W, H = job.H, cb = job.cb, cr = 1 - cb;
-    const float *const c = job.lc, *const keep = job.keep, *const curve = job.curve, *const night = job.night, *const calm = job.calm, *const calmC = job.calmC;
+    const float *const c = job.lc, *const keep = job.keep, *const strand = job.strand, *const curve = job.curve, *const night = job.night, *const calm = job.calm, *const calmC = job.calmC;
     const float lo = job.lo, hi = job.hi, power = job.power;
     const Shift *const table = reinterpret_cast<const Shift *>(job.table);
     // Dải nào cũng phải đọc ảnh gốc ở mép dải bên cạnh, nên ghi ra bản riêng rồi mới chép về.
     std::vector<uint8_t> out((size_t)w * h);
     rows(h, [&](int from, int to) {
         Strip s;
-        std::vector<float> lc(w), kp(w), add(w);
+        std::vector<float> lc(w), kp(w), st(w), add(w), c2(w), s2(w);
         std::vector<int> xi(w);
         std::vector<float> xf(w);
         for (int x = 0; x < w; x++) {
@@ -335,19 +356,26 @@ void EnhanceCpu(const EnhanceJob &job) {
             for (int y = y0; y < y1; y++) {
                 const float v = std::clamp((y + .5f) / q - .5f, 0.f, H - 1.001f), g = v - (int)v;
                 const float *c0 = &c[(size_t)(int)v * W], *c1 = c0 + W, *k0 = &keep[(size_t)(int)v * W], *k1 = k0 + W;
+                const float *t0 = &strand[(size_t)(int)v * W], *t1 = t0 + W, *d0 = &job.turn[(size_t)(int)v * W * 2], *d1 = d0 + W * 2;
                 for (int x = 0; x < w; x++) {
                     const int i = xi[x];
                     const float f = xf[x];
                     lc[x] = (c0[i] * (1 - f) + c0[i + 1] * f) * (1 - g) + (c1[i] * (1 - f) + c1[i + 1] * f) * g;
                     kp[x] = (k0[i] * (1 - f) + k0[i + 1] * f) * (1 - g) + (k1[i] * (1 - f) + k1[i + 1] * f) * g;
+                    st[x] = (t0[i] * (1 - f) + t0[i + 1] * f) * (1 - g) + (t1[i] * (1 - f) + t1[i + 1] * f) * g;
+                    c2[x] = (d0[2 * i] * (1 - f) + d0[2 * i + 2] * f) * (1 - g) + (d1[2 * i] * (1 - f) + d1[2 * i + 2] * f) * g;
+                    s2[x] = (d0[2 * i + 1] * (1 - f) + d0[2 * i + 3] * f) * (1 - g) + (d1[2 * i + 1] * (1 - f) + d1[2 * i + 3] * f) * g;
                 }
                 const size_t o = (size_t)(y - y0 + PAD) * w;
                 const float *S = &s.src[o], *D = &s.det[o], *A = &s.act[o];
                 for (int x = 0; x < w; x++) {
                     // Mép vốn đã gắt, vải dệt, hoa văn đậm thì tăng ít, tránh viền và khỏi bị gắt.
-                    const float real = step(A[x], lo, hi);
-                    const float gain = power * real * (1 - .75f * step(A[x], 6.5f, 17)) * kp[x] - calm[(int)S[x]] * (1 - real);
+                    // Tóc, lông yếu ngang nhiễu nhưng là chi tiết thật: không lọc.
+                    const float real = std::max(step(A[x], lo, hi), .8f * st[x]), calmer = calm[(int)S[x]] * (1 - real) * (1 - st[x]);
+                    const float gain = power * real * (1 - .75f * step(A[x], 6.5f, 17)) * kp[x] - calmer;
                     add[x] = std::clamp(D[x] * gain, -14.f, 11.f);
+                    const float along = job.grain * st[x];
+                    if (along > .02f) add[x] += along * (glide(S, w, x, c2[x], s2[x]) - S[x]);
                 }
                 uint8_t *O = &out[(size_t)y * w];
                 for (int x = 0; x < w; x++) {
@@ -439,6 +467,10 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
     float noise = .5f;
     for (int i = 0, s = 0; i < 400 && total; i++)
         if ((s += hist[i]) * 4 >= total) { noise = std::clamp((i + .5f) / 40, .15f, 4.f); break; }
+    float along = 0;
+    Plane turn;
+    const Plane strand = Strands(yp, ys, w, h, q, W, H, &along, &turn);
+    noise = std::min(noise, std::max(along * 1.0f, .15f));   // khung đầy tóc, lông: mức trên đo nhầm vân thành nhiễu
     const int r = std::max(8, std::max(W, H) / 40);
     Plane m(Y), c(N), a(N), b(N);
     for (size_t k = 0; k < N; k++) c[k] = Y[k] * Y[k];
@@ -536,7 +568,7 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
         calm[i] = step(noise, .45f, 1.6f) * (.10f + .60f * d) + .18f * step(noise, 1, 3) * (1 - d);
         calmC[i] = step(noise, .3f, 1.2f) * (.35f + .65f * d);
     }
-    const EnhanceJob job{yp, ys, uv, uvs, w, h, cb, q, W, H, c.data(), keep.data(), lo, hi, power, curve, night, calm, calmC, &table[0].b};
+    const EnhanceJob job{yp, ys, uv, uvs, w, h, cb, q, W, H, c.data(), keep.data(), strand.data(), turn.data(), .85f * step(noise, 1, 3), lo, hi, power, curve, night, calm, calmC, &table[0].b};
     if (gpuOn && EnhanceGpu(job)) {
         if (usedGpu) *usedGpu = true;
     } else {

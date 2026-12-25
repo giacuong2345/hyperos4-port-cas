@@ -54,21 +54,44 @@ kernel void amount(global const half *det, global half *act, int w) {
     vstore_half(a, k, act);
 }
 
+// Trung bình dọc theo sợi, xem glide() trong enhance.cpp
+inline float glide(global const uchar *s, int ys, int w, int h, int x, int y, float2 t) {
+    const float len = sqrt(dot(t, t)), here = s[y * ys + x];
+    if (len < .05f) return here;
+    t /= len;
+    const float c = sqrt(max(.5f * (1 + t.x), 0.f)), n = copysign(sqrt(max(.5f * (1 - t.x), 0.f)), t.y);
+    float sum = .28f * here;
+    #define P(j, k) convert_float(s[clamp(y + (k), 0, h - 1) * ys + clamp(x + (j), 0, w - 1)])
+    for (int i = 1; i <= 2; i++) {
+        const float u = i * 1.3f * c, v = i * 1.3f * n, fx = u - floor(u), fy = v - floor(v);
+        const int dx = (int)floor(u), dy = (int)floor(v);
+        const float a = (P(dx, dy) + P(-dx, -dy)) * (1 - fx) + (P(dx + 1, dy) + P(-dx - 1, -dy)) * fx;
+        const float b = (P(dx, dy + 1) + P(-dx, -dy - 1)) * (1 - fx) + (P(dx + 1, dy + 1) + P(-dx - 1, -dy - 1)) * fx;
+        sum += (i == 1 ? .23f : .13f) * (a * (1 - fy) + b * fy);
+    }
+    #undef P
+    return sum;
+}
+
 kernel void finish(global const uchar *src, global const half *det, global const half *act, global const float *lc,
-                   global const float *keep, constant float *curve, constant float *calm, global uchar *out, int ys, int w, int h, int y0,
-                   int q, int W, int H, float lo, float hi, float power) {
+                   global const float *keep, global const float *strand, global const float2 *turn, constant float *curve, constant float *calm, global uchar *out, int ys, int w, int h, int y0,
+                   int q, int W, int H, float lo, float hi, float power, float grain) {
     const int x = get_global_id(0), y = y0 + get_global_id(1), k = (y - y0 + PAD) * w;
     const float u = clamp((x + .5f) / q - .5f, 0.f, W - 1.001f), v = clamp((y + .5f) / q - .5f, 0.f, H - 1.001f);
     const int i = (int)u, o = (int)v * W + i;
     const float f = u - i, g = v - (int)v;
     const float add0 = mix(mix(lc[o], lc[o + 1], f), mix(lc[o + W], lc[o + W + 1], f), g);
     const float kp = mix(mix(keep[o], keep[o + 1], f), mix(keep[o + W], keep[o + W + 1], f), g);
+    const float st = mix(mix(strand[o], strand[o + 1], f), mix(strand[o + W], strand[o + W + 1], f), g);
     float a = 0;
     for (int d = -2; d <= 2; d++) a += vload_half(k + clamp(x + d, 0, w - 1), act);
     a *= .04f;
-    const float real = ss(a, lo, hi);
-    const float gain = power * real * (1 - .75f * ss(a, 6.5f, 17)) * kp - calm[src[y * ys + x]] * (1 - real);
-    const float add = clamp(vload_half(k + x, det) * gain, -14.f, 11.f);
+    const float real = max(ss(a, lo, hi), .8f * st);
+    const float gain = power * real * (1 - .75f * ss(a, 6.5f, 17)) * kp - calm[src[y * ys + x]] * (1 - real) * (1 - st);
+    float add = clamp(vload_half(k + x, det) * gain, -14.f, 11.f);
+    const float along = grain * st;
+    if (along > .02f)
+        add += along * (glide(src, ys, w, h, x, y, mix(mix(turn[o], turn[o + 1], f), mix(turn[o + W], turn[o + W + 1], f), g)) - src[y * ys + x]);
     const int l = max(x - 1, 0), e = min(x + 1, w - 1), row = y * ys;
     const float c = src[row + x], s1 = src[row + l], s2 = src[row + e], s3 = src[max(y - 1, 0) * ys + x], s4 = src[min(y + 1, h - 1) * ys + x];
     const float mx = max(max(max(s1, s2), max(s3, s4)), c), mn = min(min(min(s1, s2), min(s3, s4)), c);
@@ -168,12 +191,12 @@ bool run(const Gpu &g, const EnhanceJob &j) {
     const size_t uvn = (size_t)j.uvs * (j.h / 2 - 1) + j.w;
     Mem m;
     const cl_mem src = m.make(g.ctx, CL_MEM_READ_ONLY, (size_t)j.ys * (j.h - 1) + j.w, j.y), uv = m.make(g.ctx, CL_MEM_READ_ONLY, uvn, j.uv), uvo = m.make(g.ctx, CL_MEM_READ_WRITE, uvn);
-    const cl_mem lc = m.make(g.ctx, CL_MEM_READ_ONLY, N, j.lc), keep = m.make(g.ctx, CL_MEM_READ_ONLY, N, j.keep);
+    const cl_mem lc = m.make(g.ctx, CL_MEM_READ_ONLY, N, j.lc), keep = m.make(g.ctx, CL_MEM_READ_ONLY, N, j.keep), strand = m.make(g.ctx, CL_MEM_READ_ONLY, N, j.strand), turn = m.make(g.ctx, CL_MEM_READ_ONLY, 2 * N, j.turn);
     const cl_mem curve = m.make(g.ctx, CL_MEM_READ_ONLY, 1024, j.curve), night = m.make(g.ctx, CL_MEM_READ_ONLY, 1024, j.night);
     const cl_mem calm = m.make(g.ctx, CL_MEM_READ_ONLY, 1024, j.calm), calmC = m.make(g.ctx, CL_MEM_READ_ONLY, 1024, j.calmC);
     const cl_mem table = m.make(g.ctx, CL_MEM_READ_ONLY, 4 * 65536, j.table), out = m.make(g.ctx, CL_MEM_READ_WRITE | CL_MEM_ALLOC_HOST_PTR, area);
     const cl_mem tmp = m.make(g.ctx, CL_MEM_READ_WRITE, strip), det = m.make(g.ctx, CL_MEM_READ_WRITE, strip), act = m.make(g.ctx, CL_MEM_READ_WRITE, strip);
-    if (m.all.size() != 14) return false;
+    if (m.all.size() != 16) return false;
     auto go = [&](cl_kernel k, size_t from, size_t w, size_t h) {
         const size_t o[2] = {0, from}, s[2] = {w, h};
         return !cl.clEnqueueNDRangeKernel(g.queue, k, 2, o, s, nullptr, 0, nullptr, nullptr);
@@ -185,7 +208,7 @@ bool run(const Gpu &g, const EnhanceJob &j) {
         ok = set(g.across, src, tmp, j.ys, j.w, j.h, y0) && go(g.across, 0, w, n + 2 * PAD) &&
              set(g.detail, src, tmp, det, j.ys, j.w, j.h, y0) && go(g.detail, 3, w, n + 2 * PAD - 6) &&
              set(g.amount, det, act, j.w) && go(g.amount, PAD, w, n) &&
-             set(g.finish, src, det, act, lc, keep, curve, calm, out, j.ys, j.w, j.h, y0, j.q, j.W, j.H, j.lo, j.hi, j.power) &&
+             set(g.finish, src, det, act, lc, keep, strand, turn, curve, calm, out, j.ys, j.w, j.h, y0, j.q, j.W, j.H, j.lo, j.hi, j.power, j.grain) &&
              go(g.finish, 0, w, n) && !cl.clFlush(g.queue);
     }
     for (int y0 = 0; y0 < j.h / 2 && ok; y0 += TILE)
@@ -211,13 +234,13 @@ bool same(const Gpu &g) {
             y[(size_t)j * s + i] = (uint8_t)std::clamp(120 + 70 * std::sin(i * .05 + j * .02) + ((i / 40 + j / 40) & 1) * 45 + (int)(r >> 28) - 8, 0., 255.);
         }
     for (size_t i = 0; i < c.size(); i++) c[i] = (uint8_t)(128 + 60 * std::sin(i * .013));
-    std::vector<float> lc((size_t)W * H), keep(lc.size()), curve(256), night(256), calm(256);
-    for (size_t i = 0; i < lc.size(); i++) { lc[i] = 8 * std::sin(i * .01f); keep[i] = .6f + .4f * std::cos(i * .003f); }
+    std::vector<float> lc((size_t)W * H), keep(lc.size()), strand(lc.size()), turn(2 * lc.size()), curve(256), night(256), calm(256);
+    for (size_t i = 0; i < lc.size(); i++) { lc[i] = 8 * std::sin(i * .01f); keep[i] = .6f + .4f * std::cos(i * .003f); strand[i] = std::max(0.f, std::sin(i * .007f)); turn[2 * i] = std::cos(i * .0004f); turn[2 * i + 1] = std::sin(i * .0004f); }
     for (int i = 0; i < 256; i++) { curve[i] = 3 * std::sin(i * .05f); night[i] = i / 255.f; calm[i] = 1 - i / 300.f; }
     std::vector<int8_t> table(4 * 65536);
     for (size_t i = 0; i < table.size(); i++) table[i] = (int8_t)(100 * std::sin((i >> 9) * .05f + (i & 510) * .02f + (i & 1) + (i >> 17)));
     std::vector<uint8_t> y2(y), c2(c);
-    EnhanceJob j{y.data(), s, c.data(), s, w, h, 1, 2, W, H, lc.data(), keep.data(), 1.8f, 5, .9f, curve.data(), night.data(), calm.data(), calm.data(), table.data()};
+    EnhanceJob j{y.data(), s, c.data(), s, w, h, 1, 2, W, H, lc.data(), keep.data(), strand.data(), turn.data(), .8f, 1.8f, 5, .9f, curve.data(), night.data(), calm.data(), calm.data(), table.data()};
     if (!run(g, j)) return false;
     j.y = y2.data(); j.uv = c2.data();
     EnhanceCpu(j);

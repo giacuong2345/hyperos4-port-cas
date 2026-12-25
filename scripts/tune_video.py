@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chỉnh màu, độ nét, chống rung, tốc độ màn trập của video và ảnh, màu ảnh của ống 2x, 5x trong bảng
+"""Chỉnh màu, độ nét, chống rung, tốc độ màn trập của video và ảnh, mức lọc nhiễu ảnh, màu ảnh của ống 2x, 5x trong bảng
 thông số camera của ROM gốc.
 
 Các bảng này do chip ảnh (ISP) và bộ chống rung đọc, nên không thêm việc cho CPU/GPU.
@@ -361,6 +361,31 @@ def shutter(t, lens):
     return count.get(2, 0), count.get(None, 0)
 
 
+def denoise(t):
+    """Bộ lọc nhiễu của ISP (HNR) làm bết tóc, lông. Bảng của nó chia theo mức khuếch đại cảm biến, càng
+    tối lọc càng mạnh. Giữ nguyên mọi số lọc, chỉ dời ngưỡng cho ảnh chụp: từ mức 2,5 trở lên dùng bảng
+    vốn dành cho mức thấp hơn 1,6 lần. Nhiễu dư ở mảng trơn do EnhancePass lọc, nó biết chừa sợi ra."""
+    done, moved = set(), 0
+    for i, (name, mode, _, _) in list(t.sym.items()):
+        if name not in ("hnr10_ipe", "hnr10_bps") or t.usecase(mode) != SNAPSHOT:
+            continue
+        for a in t.under(i, "mod_hnr10_aec_data"):
+            _, _, o, size = t.sym[a]
+            if a in done:
+                continue
+            done.add(a)
+            if not size or size % 1088:
+                raise SystemExit(f"{t.path}: bảng lọc nhiễu lạ")
+            for p in range(o, o + size, 1088):
+                v = t.floats(p, 8)      # độ sáng từ, đến; khuếch đại từ, đến; xen kẽ số 0
+                if any(v[1::2]) or not 1 <= v[4] <= v[6] <= 300:
+                    raise SystemExit(f"{t.path}: vùng lọc nhiễu lạ")
+                for at in (4, 6):
+                    struct.pack_into("<f", t.d, p + at * 4, v[at] * (1 + .6 * step(v[at], 1, 2.5)))
+            moved += size > 1088
+    return moved
+
+
 def main(folder):
     lenses = {"ov48c_wide": "main", "imx350_ultra_wide": "ultra_wide", "s5k2l7_tele2x": "tele2x",
               "imx586_tele5x": "tele5x", "s5k3t2": "front"}
@@ -376,13 +401,14 @@ def main(folder):
         c, s, e, (x, still) = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
         m, n = match(t, lens), matrix(t, lens)
         remember(t, lens)
-        if not c or not e or not x or not still or len(t.d) != size:
-            raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x}, {still})")
+        h = denoise(t)
+        if not h or not c or not e or not x or not still or len(t.d) != size:
+            raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x}, {still}, lọc nhiễu {h})")
         with open(path + ".new", "wb") as f:
             f.write(t.d)
         os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
         os.replace(path + ".new", path)
-        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng; ảnh: {still} bảng phơi sáng"
+        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng; ảnh: {still} bảng phơi sáng, {h} bảng lọc nhiễu"
               + (f", {m} bảng màu, {n} ma trận màu" if m else ""))
 
 
