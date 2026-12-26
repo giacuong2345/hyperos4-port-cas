@@ -93,7 +93,7 @@ void SkinPrepare() {
     }).detach();
 }
 
-int SkinMask(const uint8_t *yp, int ys, const uint8_t *uv, int uvs, int w, int h, bool crFirst, float *out) {
+int SkinMask(const uint8_t *yp, int ys, const uint8_t *uv, int uvs, int w, int h, bool crFirst, float *out, int *turned) {
     if (!yp || !uv || w < SIDE || h < SIDE) return false;
     std::lock_guard<std::mutex> g(lock);
     if (!ready()) return false;
@@ -136,7 +136,7 @@ int SkinMask(const uint8_t *yp, int ys, const uint8_t *uv, int uvs, int w, int h
         sum += seen;
         if (!(sum > score * 1.02)) continue;
         score = sum;
-        best = turn;
+        *turned = best = turn;
         face = seen;
         for (int y = 0; y < SIDE; y++)
             for (int x = 0; x < SIDE; x++) {

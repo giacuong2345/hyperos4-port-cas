@@ -23,6 +23,7 @@
 #include "merge.h"
 #include "skin.h"
 #include "skin_net.h"
+#include "skin_touch.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "CasBokeh", __VA_ARGS__)
 #define EXPORT __attribute__((visibility("default")))
@@ -234,6 +235,7 @@ EXPORT void mialgo::SkinBeautifier::setUi9_BeautyParamsValue(bool m, int slim, i
     smooth = natural ? 40 : skin;
     static std::once_flag once;
     if (enabled("persist.vendor.camera.cas.skin")) std::call_once(once, SkinPrepare);
+    if (enabled("persist.vendor.camera.cas.skin") && enabled("persist.vendor.camera.cas.touch")) TouchPrepare();
     using Fn = void (*)(SkinBeautifier *, bool, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
     // Bộ làm đẹp gốc xoá hết vân da; để nó làm nhẹ, phần da do SkinPass lo.
     const int own = enabled("persist.vendor.camera.cas.skin") ? (skin + 2) / 4 : skin;
@@ -249,11 +251,14 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     const double t = now();
     const bool crFirst = out->format == 0x11;
     std::vector<float> ai(2 * 256 * 256);
-    const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data());
+    int turn = 0;
+    const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data(), &turn);
     float white = 0, skin = 0, noise = 0, soft = 0;
     if (known && enabled("persist.vendor.camera.cas.skin")) {   // không có người thì không đoán da theo màu
         const float level = std::clamp(smooth, 0, 100) / 100.f;
         white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1, ai.data());
+        if (enabled("persist.vendor.camera.cas.touch"))
+            TouchPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data(), known == 2, turn);
         skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level, ai.data(), known == 2);
     }
     if (!known && enabled("persist.vendor.camera.cas.enhance"))   // cảnh không người: chỉ gỡ ám màu

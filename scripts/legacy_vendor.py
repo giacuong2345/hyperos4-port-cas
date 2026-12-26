@@ -583,6 +583,7 @@ def camera():
     subprocess.run([sys.executable, "-B", f"{src}/make_depth.py", f"{AI}/depth.dlc",
                     f"{src}/prebuilt/{os.path.basename(lib)}", f"{AI}/{os.path.basename(lib)}"], check=True)
     copy_new(f"{AI}/{os.path.basename(lib)}", B, lib, "same_process_hal_file")
+    copy_new(f"{src}/skin_touch.mnn", B, "vendor/lib64/cas_skin_touch.mnn", "same_process_hal_file")
     # bộ xoá phông của Xiaomi 15 (devices/cas/camera/xi15); nó tìm các tệp thông số cạnh nhau
     names = sorted(os.listdir(BLUR))
     if "libcas_dsp.so" not in names or "libmiphone_capture_bokeh.so" not in names:
