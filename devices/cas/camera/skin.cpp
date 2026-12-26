@@ -474,7 +474,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Sáng hơn hẳn da quanh nó là tường, áo trắng nằm sát tay, không phải da.
         const float m = M[k] * strength * step(rel, .2f, .6f) * (1 - step(Y[k] / std::max(yLow[k], 40.f), 1.3f, 1.6f)), lip = L[k];
         // Vết loang cỡ vừa giảm 65%; khối sáng tối lớn (hình dáng tay, mặt) chỉ dịu đi 14%.
-        const float blot = std::clamp(yMid[k] - yWide[k], person ? -12.f : -26.f, 12.f);
+        const float blot = std::clamp(yMid[k] - yWide[k], person ? -12.f : -16.f, 12.f);
         const float shade = std::clamp(yLow[k] - mean, -45.f, 45.f);
         // Vùng gần trắng không nâng để khỏi cháy.
         // Phần bóng giữ độ tối: bóng tạo ra khối tay, khối mặt.
@@ -485,7 +485,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Lông mày, lông tay tối hơn da quanh nó: làm mịn da thì chừa ra.
         const float fine = Y[k] - yFine[k], far1 = std::fabs(fine), soft = soften * fine * (1 - held * hair[k]) * (1 - (fine < 0 ? dots * step(far1, 4, 10) : step(far1, 9, 20)));
         // Môi sáng lên ít hơn da để còn độ đậm.
-        dY[k] = .6f * lip * lift + m * (lift - soft - shine - (person ? (.1f + .5f * level) * (1 - .6f * flat) * (.4f + .6f * lit) : blot < 0 ? .85f : .5f) * blot -
+        dY[k] = .6f * lip * lift + m * (lift - soft - shine - (person ? (.1f + .5f * level) * (1 - .6f * flat) * (.4f + .6f * lit) : blot < 0 ? .6f : .3f) * blot -
                                 (.05f * level * lit * (1 - flat) - .24f * flat) * shade);
         // Chỗ lệch màu nhiều (môi, má hồng, hình xăm) không làm đều.
         const float eb = bLow[k] - bMid[k], er = rLow[k] - rMid[k];
@@ -496,8 +496,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         dR[k] = m * (.55f * same * blush * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 1.f : 12.f) + all * rAll);
         if (const float u = mixed * step(lack(k), 5, 11); u > 0) {
             // Còn chừa một phần sắc của ánh sáng để tay không như dán vào ảnh.
-            dB[k] += u * (m * (.9f * (.74f * tone(TONE_B, out) - bLoc[k]) + .85f * (bLoc[k] - bMid[k])) - dB[k]);
-            dR[k] += u * (m * (.9f * (.74f * tone(TONE_R, out) - rLoc[k]) + .85f * (rLoc[k] - rMid[k])) - dR[k]);
+            dB[k] += u * (m * (.6f * (.6f * tone(TONE_B, out) - bLoc[k]) + .5f * (bLoc[k] - bMid[k])) - dB[k]);
+            dR[k] += u * (m * (.6f * (.6f * tone(TONE_R, out) - rLoc[k]) + .5f * (rLoc[k] - rMid[k])) - dR[k]);
         }
         if (lip > 0) {
             // Môi thâm so với da quanh nó thì sáng lên một phần, theo tỉ lệ nên nếp môi còn nguyên.
