@@ -224,6 +224,7 @@ EXPORT void mialgo::MiaNodeSkinBeautifier::updateBeautyParams(void *meta) {
     bool &wanted = *((bool *)this + 0x1a18);   // có thanh nào khác 0 không
     natural = !wanted && always();
     if (natural) wanted = true;
+    if (enabled("persist.vendor.camera.cas.skin") && enabled("persist.vendor.camera.cas.touch")) TouchPrepare();
     if (enabled("persist.vendor.camera.cas.enhance") && enabled("persist.vendor.camera.cas.gpu")) {
         EnhanceWarm();
         if (enabled("persist.vendor.camera.cas.zoom")) MergeWarm();

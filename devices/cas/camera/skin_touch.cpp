@@ -91,8 +91,10 @@ bool load(Net &n, bool gpu) {
     else c.numThread = 4;
     c.backendConfig = &b;
     if (gpu) n.net->setCacheFile(STATE_DIR "/cas_touch_cl.bin");
+    const double t = now();
     n.run = n.net->createSession(c);
     if (!n.run) return false;
+    LOG("nạp mạng làm đều da: %.0f ms", now() - t);
     if (!gpu) {
         n.net->resizeTensor(n.net->getSessionInput(n.run, "x"), {1, 3, n.side, n.side});
         n.net->resizeSession(n.run);
@@ -101,6 +103,8 @@ bool load(Net &n, bool gpu) {
     n.net->getSessionInfo(n.run, Interpreter::BACKENDS, kind);
     n.gpu = kind[0] == MNN_FORWARD_OPENCL;
     if (gpu && !n.gpu) return false;
+    // Lần đầu dò cách chạy mất 6,5 giây trên máy thật: cất ngay, app có bị tắt thì lần sau khỏi dò lại.
+    if (gpu) n.net->updateCacheFile(n.run);
     if (!check(n)) return false;
     if (gpu) n.net->updateCacheFile(n.run);
     n.net->releaseModel();
@@ -115,7 +119,7 @@ Net *net;
 void prepare() {
     auto *n = new Net;
     bool ok = false;
-    if (GpuTrial t(STATE_DIR "/cas_touch_gpu"); t) ok = load(*n, true);
+    if (GpuTrial t(STATE_DIR "/cas_touch_gpu", 4); t) ok = load(*n, true);
     if (!ok) {
         delete n;
         n = new Net;
