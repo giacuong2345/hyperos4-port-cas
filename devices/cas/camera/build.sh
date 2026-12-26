@@ -19,7 +19,7 @@ mkdir -p prebuilt
 # SkinBeautifier::now_ms để ngỏ, lấy từ libmialgoengine.so lúc nạp
 out=${OUT:-prebuilt/libmiphone_bokeh_xi15.so}
 "$cc++" -O3 -std=c++17 -fPIC -shared -fvisibility=hidden -fvisibility-inlines-hidden -fstack-protector-strong \
-  -Wall -Wextra -Werror -Wno-unused-parameter ${EXTRA:-} -I"$MNN/include" -I"$MNN/3rd_party/OpenCLHeaders" shim.cpp blur.cpp depth.cpp skin.cpp skin_net.cpp skin_touch.cpp enhance.cpp enhance_gpu.cpp strand.cpp merge.cpp -o "$out" \
+  -Wall -Wextra -Werror -Wno-unused-parameter ${EXTRA:-} -I"$MNN/include" -I"$MNN/3rd_party/OpenCLHeaders" shim.cpp blur.cpp depth.cpp skin.cpp skin_net.cpp skin_touch.cpp enhance.cpp enhance_gpu.cpp strand.cpp settle.cpp merge.cpp -o "$out" \
   -Wl,--whole-archive "$MNN/b64/libMNN.a" -Wl,--no-whole-archive -Wl,--exclude-libs,ALL -static-libstdc++ -l:libunwind.a \
   -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,-s -Wl,-soname,libmiphone_bokeh_xi15.so \
   -Wl,--no-as-needed "$CAS/libmiphone_bokeh_proc.so" "$CAS/libmiphone_bokeh_gpf.so" -Wl,--as-needed -llog -lm -ldl -Wl,--allow-shlib-undefined

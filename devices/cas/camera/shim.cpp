@@ -13,7 +13,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <new>
+#include <thread>
 #include <vector>
 
 #include "blur.h"
@@ -21,6 +24,7 @@
 #include "enhance.h"
 #include "enhance_gpu.h"
 #include "merge.h"
+#include "settle.h"
 #include "skin.h"
 #include "skin_net.h"
 #include "skin_touch.h"
@@ -255,9 +259,29 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     int turn = 0;
     const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data(), &turn);
     float white = 0, skin = 0, noise = 0, soft = 0;
+    bool gpu = false;
+    const int w = out->w, h = out->h;
+    const size_t area = (size_t)w * h, whole = area + (size_t)w * (h / 2);
+    // Có người: nhánh da và nhánh nét cùng nhìn một ảnh gốc, chạy song song, rồi Settle gộp và soát lại với
+    // ảnh gốc. Cần thêm hai bản sao nên ảnh quá lớn, hoặc hết bộ nhớ, thì chạy nối đuôi như trước.
+    std::unique_ptr<uint8_t[]> first, detail;
+    if (known && area <= 20000000 && w >= 512 && h >= 512 && !(w & 1) && !(h & 1) && out->strideY >= w && out->strideUV >= w &&
+        enabled("persist.vendor.camera.cas.cross") && enabled("persist.vendor.camera.cas.skin") && enabled("persist.vendor.camera.cas.enhance")) {
+        first.reset(new (std::nothrow) uint8_t[whole]);
+        detail.reset(new (std::nothrow) uint8_t[whole]);
+    }
+    const bool cross = first && detail;
+    std::thread other;
     if (known && enabled("persist.vendor.camera.cas.skin")) {   // không có người thì không đoán da theo màu
         const float level = std::clamp(smooth, 0, 100) / 100.f;
         white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1, ai.data());
+        if (cross) {
+            for (int y = 0; y < h; y++) memcpy(&first[(size_t)y * w], out->y + (size_t)y * out->strideY, w);
+            for (int y = 0; y < h / 2; y++) memcpy(&first[area + (size_t)y * w], out->uv + (size_t)y * out->strideUV, w);
+            memcpy(detail.get(), first.get(), whole);
+            const bool useGpu = enabled("persist.vendor.camera.cas.gpu");
+            other = std::thread([&, useGpu] { noise = EnhancePass(detail.get(), w, &detail[area], w, w, h, crFirst, ai.data(), useGpu, &gpu, &soft); });
+        }
         if (enabled("persist.vendor.camera.cas.touch"))
             TouchPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data(), known == 2, turn);
         skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level, ai.data(), known == 2);
@@ -265,8 +289,13 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     if (!known && enabled("persist.vendor.camera.cas.enhance"))   // cảnh không người: chỉ gỡ ám màu
         white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1);
     const double t2 = now();
-    bool gpu = false;
-    if (enabled("persist.vendor.camera.cas.enhance"))
+    if (cross) {
+        other.join();
+        const double t3 = now();
+        SettleInfo i;
+        Settle(first.get(), &first[area], detail.get(), &detail[area], out->y, out->strideY, out->uv, out->strideUV, w, h, ai.data(), &i);
+        LOG("soát chéo: chờ %.0f ms, gộp %.0f ms, bớt trùng %.1f, vân da %.2f -> %.2f, kéo lại %.0f%% da", t3 - t2, now() - t3, i.twice, i.before, i.after, i.back * 100);
+    } else if (enabled("persist.vendor.camera.cas.enhance"))
         noise = EnhancePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, known ? ai.data() : nullptr,
                             enabled("persist.vendor.camera.cas.gpu"), &gpu, &soft);
     LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, độ mềm %.2f, %.0f + %.0f ms (%s)", out->w, out->h,
