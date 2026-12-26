@@ -259,6 +259,9 @@ def main():
             errors.append(f"camera: bộ xoá phông Xiaomi 15 thiếu {', '.join(lost)}")
     if '"support_hdr_enhance">true' not in read(f"{tree}/product/etc/device_features/cas.xml"):
         errors.append("Thư viện ảnh mất tăng cường HDR")
+    fps = re.search(r'name="fpsList">(.*?)</integer-array>', read(f"{tree}/product/etc/device_features/cas.xml"), re.S)
+    if not fps or re.findall(r"\d+", fps[1]) != ["120", "60"]:
+        errors.append("danh sách tần số quét phải đúng hai mức màn hình có: 120 và 60 Hz")
     if len(glob.glob(f"{tree}/product/priv-app/*ExtraPhoto*")) != 1:
         errors.append("cần đúng một app xoá phông com.miui.extraphoto")
 

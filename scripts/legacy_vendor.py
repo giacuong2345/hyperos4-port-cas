@@ -928,6 +928,13 @@ def props():
         n += 1
     log(f"chỉnh {n} thuộc tính riêng của máy nguồn")
 
+    # Tấm nền của cas chỉ có hai chế độ 60 và 120 Hz (dsi-panel-j1s), nhưng ROM gốc khai năm mức,
+    # nên Cài đặt hiện cả những mức chọn vào không có tác dụng.
+    sub(f"{T}/product/etc/device_features/cas.xml",
+        r'(<integer-array name="fpsList">\n)(?:\s*<item>\d+</item>\n)+',
+        r"\g<1>        <item>120</item>\n        <item>60</item>\n")
+    log("tần số quét: chỉ khai 120 và 60 Hz")
+
 
 def boot():
     """Bỏ các bước khởi động chắc chắn hỏng trên cas."""
