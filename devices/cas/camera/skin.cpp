@@ -207,7 +207,10 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     // sáng (đo từ ảnh máy chụp có da tự nhiên). Kéo hết thanh thì mịn và sáng hơn.
     level = std::clamp(level, 0.f, 1.f);
     const float strength = 1;
-    float soften = .12f + .36f * level;
+    // Tay chân: chân lông, lỗ chân lông bị làm nét thành đốm lem nhem, mắt thường không thấy vậy. Dịu hơn da mặt;
+    // sợi lông thật chạy cùng hướng thì bản đồ sợi giữ.
+    float soften = (person ? .12f : .3f) + .36f * level;
+    const float dots = person ? 1 : .45f, held = person ? 1 : .85f;
     if (!yp || !uv || w < 256 || h < 256 || ys < w || uvs < w) return 0;
     const int q = std::max(2, std::max(w, h) / 1000 & ~1), W = w / q, H = h / q;   // bản thu nhỏ
     const size_t N = (size_t)W * H;
@@ -471,7 +474,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Sáng hơn hẳn da quanh nó là tường, áo trắng nằm sát tay, không phải da.
         const float m = M[k] * strength * step(rel, .2f, .6f) * (1 - step(Y[k] / std::max(yLow[k], 40.f), 1.3f, 1.6f)), lip = L[k];
         // Vết loang cỡ vừa giảm 65%; khối sáng tối lớn (hình dáng tay, mặt) chỉ dịu đi 14%.
-        const float blot = std::clamp(yMid[k] - yWide[k], person ? -12.f : -18.f, 12.f);
+        const float blot = std::clamp(yMid[k] - yWide[k], person ? -12.f : -26.f, 12.f);
         const float shade = std::clamp(yLow[k] - mean, -45.f, 45.f);
         // Vùng gần trắng không nâng để khỏi cháy.
         // Phần bóng giữ độ tối: bóng tạo ra khối tay, khối mặt.
@@ -480,9 +483,9 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Vệt bóng dầu trên trán, mũi, gò má: dịu bớt, vẫn còn độ bóng tự nhiên.
         const float shine = person ? .28f * std::clamp(Y[k] - yLow[k] - 12, 0.f, 40.f) * step(Y[k], 185, 220) : 0;
         // Lông mày, lông tay tối hơn da quanh nó: làm mịn da thì chừa ra.
-        const float fine = Y[k] - yFine[k], far1 = std::fabs(fine), soft = soften * fine * (1 - hair[k]) * (1 - (fine < 0 ? step(far1, 4, 10) : step(far1, 9, 20)));
+        const float fine = Y[k] - yFine[k], far1 = std::fabs(fine), soft = soften * fine * (1 - held * hair[k]) * (1 - (fine < 0 ? dots * step(far1, 4, 10) : step(far1, 9, 20)));
         // Môi sáng lên ít hơn da để còn độ đậm.
-        dY[k] = .6f * lip * lift + m * (lift - soft - shine - ((person ? .1f : .3f) + .5f * level) * (1 - .6f * flat) * blot * (.4f + .6f * lit) -
+        dY[k] = .6f * lip * lift + m * (lift - soft - shine - (person ? (.1f + .5f * level) * (1 - .6f * flat) * (.4f + .6f * lit) : blot < 0 ? .85f : .5f) * blot -
                                 (.05f * level * lit * (1 - flat) - .24f * flat) * shade);
         // Chỗ lệch màu nhiều (môi, má hồng, hình xăm) không làm đều.
         const float eb = bLow[k] - bMid[k], er = rLow[k] - rMid[k];
@@ -493,8 +496,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         dR[k] = m * (.55f * same * blush * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 1.f : 12.f) + all * rAll);
         if (const float u = mixed * step(lack(k), 5, 11); u > 0) {
             // Còn chừa một phần sắc của ánh sáng để tay không như dán vào ảnh.
-            dB[k] += u * (m * (.9f * (.74f * tone(TONE_B, out) - bLoc[k]) + .4f * (bLoc[k] - bMid[k])) - dB[k]);
-            dR[k] += u * (m * (.9f * (.74f * tone(TONE_R, out) - rLoc[k]) + .4f * (rLoc[k] - rMid[k])) - dR[k]);
+            dB[k] += u * (m * (.9f * (.74f * tone(TONE_B, out) - bLoc[k]) + .85f * (bLoc[k] - bMid[k])) - dB[k]);
+            dR[k] += u * (m * (.9f * (.74f * tone(TONE_R, out) - rLoc[k]) + .85f * (rLoc[k] - rMid[k])) - dR[k]);
         }
         if (lip > 0) {
             // Môi thâm so với da quanh nó thì sáng lên một phần, theo tỉ lệ nên nếp môi còn nguyên.
@@ -569,7 +572,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
                 const float base = ly[i] * (1 - g) + ly[i + 1] * g, t = p[x] - base, e = std::fabs(t);
                 // Vân nhỏ dịu đi hơn nửa nhưng không xoá hẳn để da khỏi như nhựa; mép mạnh giữ nguyên.
                 // Sợi lông là nét tối mảnh trên da, cũng giữ.
-                const float k = regrow * (1 - step(e, 4, 9)) - soften * (1 - (lh[i] * (1 - g) + lh[i + 1] * g)) * (1 - (t < 0 ? step(e, 5, 12) : step(e, 10, 22)));
+                const float k = regrow * (1 - step(e, 4, 9)) - soften * (1 - held * (lh[i] * (1 - g) + lh[i + 1] * g)) * (1 - (t < 0 ? dots * step(e, 5, 12) : step(e, 10, 22)));
                 float add = m * k * t;
                 if (!pore.empty()) {
                     // Da ở vùng sáng vừa hiện vân rõ nhất; chỗ bóng và chỗ gần cháy thì ít.

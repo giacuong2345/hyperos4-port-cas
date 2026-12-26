@@ -488,8 +488,12 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
             }
     });
     if (skin) {
+        // Chỉ có tay chân, không có mặt: làm nét thêm là chân lông nổi thành đốm, mảng da thành vết loang.
+        int face = 0;
+        for (int k = 0; k < 256 * 256; k++) face += skin[256 * 256 + k] > .6f;
+        const float hold = face > 250 ? .68f : .9f;
         for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - .68f * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
+            for (int x = 0; x < W; x++) keep[(size_t)y * W + x] = 1 - hold * step(skin[y * 256 / H * 256 + x * 256 / W], .08f, .4f);
         // Mắt, lông mi, lông mày nằm trong vùng da nhưng phải rõ: tối hơn hẳn da quanh nó thì làm nét như thường.
         Plane around(Y);
         box(around, W, H, std::max(4, std::max(W, H) / 50));
