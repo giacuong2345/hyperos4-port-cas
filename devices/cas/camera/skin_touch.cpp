@@ -59,7 +59,7 @@ bool check(Net &n) {
     for (int y = 0; y < s; y++)
         for (int x = 0; x < s; x++) {
             const int u = x * 512 / s, v = y * 512 / s, dx = u - 256, dy = v - 256;
-            const bool skin = dx * dx + dy * dy < 200 * 200, spot = (u / 32 + v / 32) % 5 == 0 && u % 32 < 14 && v % 32 < 14;
+            const bool skin = dx * dx + dy * dy < 200 * 200, spot = (u / 16 + v / 16) % 5 == 0 && u % 16 < 7 && v % 16 < 7;
             const int c[3] = {skin ? 205 - spot * 60 : 60, skin ? 160 - spot * 70 : 80 + v / 16, skin ? 135 - spot * 60 : 110};
             for (int i = 0; i < 3; i++) in[i * pix + y * s + x] = c[i] / 127.5f - 1;
         }
@@ -70,12 +70,12 @@ bool check(Net &n) {
         for (int k = 0; k < 192; k++) {
             float m = 0;
             for (int y = 0; y < 64; y++)
-                for (int x = 0; x < 64; x++) m += std::fabs(out[k / 64 * pix + (k % 64 / 8 * 64 + y) * s + k % 8 * 64 + x] - .5f);
+                for (int x = 0; x < 64; x++) m += std::max(0.f, std::fabs(out[k / 64 * pix + (k % 64 / 8 * 64 + y) * s + k % 8 * 64 + x] - .5f) - .01f);   // dưới .01 là sai số làm tròn của float16
             off += std::fabs(m / 4096 - touch_golden[k]);
             all += touch_golden[k];
         }
     LOG("mạng làm đều da trên %s: %.0f ms, lệch mẫu %.0f%%", n.gpu ? "GPU" : "CPU", now() - t, off / all * 100);
-    return off / all < .5f;
+    return off / all < .3f;
 }
 
 bool load(Net &n, bool gpu) {
