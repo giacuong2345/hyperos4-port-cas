@@ -105,6 +105,34 @@ template <class F> void flood(uint32_t k0, int W, size_t N, std::vector<uint8_t>
     }
 }
 
+// Mạng quen người có mặt, nên chỉ thấy bàn tay thì hay bỏ sót đầu ngón; để sót là đầu ngón xám cạnh mu tay vàng.
+// Đi tiếp từ chỗ chắc là da sang các điểm liền màu, dừng ở mép ngón, và chỉ trong vùng mạng còn ngờ là da.
+void reach(Plane &M, const Plane &P, const Plane &Y, Plane B, Plane R, int W, int H) {
+    struct Spot { uint32_t k; float y, b, r; int left; };
+    box(B, W, H, 1); box(R, W, H, 1);
+    const size_t N = M.size();
+    std::vector<uint8_t> seen(N);
+    std::vector<Spot> run;
+    const int most = std::max(W, H) / 7;
+    for (size_t k = 0; k < N; k++)
+        if (M[k] > .6f && P[k] > .5f) { seen[k] = 1; run.push_back({(uint32_t)k, Y[k], B[k], R[k], most}); }
+    for (size_t i = 0; i < run.size(); i++) {
+        const Spot s = run[i];
+        if (!s.left) continue;
+        const int x = s.k % W, y = s.k / W;
+        for (int d = 0; d < 4; d++) {
+            const int X = x + (d == 0) - (d == 1), V = y + (d == 2) - (d == 3);
+            if (X < 0 || V < 0 || X >= W || V >= H) continue;
+            const size_t n = (size_t)V * W + X;
+            if (seen[n] || P[n] < .05f || Y[n] < 30 || std::fabs(Y[n] - Y[s.k]) > 9 || std::fabs(Y[n] - s.y) > 30 ||
+                std::hypot(B[n] - s.b, R[n] - s.r) > 8) continue;
+            seen[n] = 1;
+            M[n] = std::max(M[n], .95f);
+            run.push_back({(uint32_t)n, s.y + .06f * (Y[n] - s.y), s.b + .04f * (B[n] - s.b), s.r + .04f * (R[n] - s.r), s.left - 1});
+        }
+    }
+}
+
 // Tìm môi: trên từng khuôn mặt, mảng đỏ hồng hơn da mặt lớn và đặc nhất (mắt, cánh mũi, viền tóc
 // đều nhỏ hoặc mảnh hơn). Trả về mặt nạ mềm, toàn 0 nếu không chắc.
 Plane lips(const Plane &Y, Plane B, Plane R, const Plane &F, int W, int H) {
@@ -276,8 +304,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         area += M[k];
     }
     Plane far(N, 14.f);   // mạng càng chắc thì cho màu lệch càng nhiều: da dưới ánh sáng xanh
-    if (person)
-        for (size_t k = 0; k < N; k++) far[k] = 18 + 30 * step(P[k], .75f, .95f);
+    if (face)
+        for (size_t k = 0; k < N; k++) far[k] = (person ? 18 : 14) + 30 * step(P[k], person ? .75f : .85f, person ? .95f : .97f);
     // Chỗ mạng chắc là da thì tin mạng, trừ màu quá khác (mắt, môi, hoa cài).
     if (face)
         for (size_t k = 0; k < N; k++) {
@@ -318,6 +346,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         for (size_t k = 0; k < N; k++) loose[k] *= (1 - step(dist[k], far[k], 2.4f * far[k])) * (person ? allow[k] : 1);
     box(full, W, H, std::max(W, H) / 40);
     for (size_t k = 0; k < N; k++) M[k] = std::max(M[k], loose[k] * step(full[k], .5f, .75f));
+    if (face && !person) reach(M, P, Y, B, R, W, H);
     if (area < (face ? .0005 : .003)) return 0;
     const Plane P0 = ai ? layer(ai + 256 * 256, W, H) : Plane(N, 0.f);   // da mặt
     // Mặt nạ mềm, bám mép theo ảnh sáng (guided filter).
@@ -371,8 +400,23 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     // Vân da cỡ vài điểm ảnh: ảnh mẫu chỉ còn khoảng một phần ba so với ảnh máy chụp.
     const Plane yFine = smooth(Y, M, W, H, std::max(1, s / 250));
     const Plane yMid = smooth(Y, M, W, H, std::max(1, s / 160)), yLow = smooth(Y, M, W, H, s / 28);
+    const Plane yWide = person ? yLow : smooth(Y, M, W, H, s / 16);   // tay chân: mảng loang to hơn trên mặt
     const Plane bLow = smooth(B, M, W, H, s / 14), rLow = smooth(R, M, W, H, s / 14);
     const Plane bMid = smooth(B, M, W, H, std::max(1, s / 250)), rMid = smooth(R, M, W, H, std::max(1, s / 250));
+    // Da nhận hai nguồn sáng khác màu (cửa kính xanh một phía, đèn một phía): dời cả mảng như nhau thì chỗ
+    // vàng chỗ xám. Đo phần da thiếu ấm ở từng nơi; thiếu nhiều và không đều thì kéo từng nơi về sắc da.
+    const Plane bLoc = smooth(B, M, W, H, s / 40), rLoc = smooth(R, M, W, H, s / 40);
+    auto lack = [&](size_t k) { return .6f * (tone(TONE_R, yLow[k]) - rLoc[k]) + .4f * (bLoc[k] - tone(TONE_B, yLow[k])); };
+    float mixed = 0;
+    {
+        std::vector<float> v;
+        for (size_t k = 0; k < N; k += 3) if (M[k] > .7f && Y[k] > 40) v.push_back(lack(k));
+        if (v.size() > 100) {
+            auto at = [&](float f) { auto i = v.begin() + (size_t)(v.size() * f); std::nth_element(v.begin(), i, v.end()); return *i; };
+            const float lo = at(.1f), hi = at(.9f);
+            mixed = step(hi - lo, 4, 9) * step(hi, 9, 16);
+        }
+    }
     // Kiểu ảnh đích: da sáng hồng, chuyển sáng tối mềm. Kéo một phần về đích theo độ sáng của
     // chính ảnh; không đưa mọi tông da về cùng một màu.
     double yw = 0, ys0 = 0, bs0 = 0, rs0 = 0;
@@ -427,7 +471,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Sáng hơn hẳn da quanh nó là tường, áo trắng nằm sát tay, không phải da.
         const float m = M[k] * strength * step(rel, .2f, .6f) * (1 - step(Y[k] / std::max(yLow[k], 40.f), 1.3f, 1.6f)), lip = L[k];
         // Vết loang cỡ vừa giảm 65%; khối sáng tối lớn (hình dáng tay, mặt) chỉ dịu đi 14%.
-        const float blot = std::clamp(yMid[k] - yLow[k], -12.f, 12.f);
+        const float blot = std::clamp(yMid[k] - yWide[k], person ? -12.f : -18.f, 12.f);
         const float shade = std::clamp(yLow[k] - mean, -45.f, 45.f);
         // Vùng gần trắng không nâng để khỏi cháy.
         // Phần bóng giữ độ tối: bóng tạo ra khối tay, khối mặt.
@@ -438,7 +482,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Lông mày, lông tay tối hơn da quanh nó: làm mịn da thì chừa ra.
         const float fine = Y[k] - yFine[k], far1 = std::fabs(fine), soft = soften * fine * (1 - hair[k]) * (1 - (fine < 0 ? step(far1, 4, 10) : step(far1, 9, 20)));
         // Môi sáng lên ít hơn da để còn độ đậm.
-        dY[k] = .6f * lip * lift + m * (lift - soft - shine - (.1f + .5f * level) * (1 - .6f * flat) * blot * (.4f + .6f * lit) -
+        dY[k] = .6f * lip * lift + m * (lift - soft - shine - ((person ? .1f : .3f) + .5f * level) * (1 - .6f * flat) * blot * (.4f + .6f * lit) -
                                 (.05f * level * lit * (1 - flat) - .24f * flat) * shade);
         // Chỗ lệch màu nhiều (môi, má hồng, hình xăm) không làm đều.
         const float eb = bLow[k] - bMid[k], er = rLow[k] - rMid[k];
@@ -447,6 +491,11 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         const float out = yLow[k] + dY[k], tint = .2f, all = (.35f + .3f * step(pull, .45f, .7f) + (.65f - .3f * step(pull, .45f, .7f)) * same) * (.45f + .55f * lit) * pull;
         dB[k] = m * (.55f * same * eb + tint * same * std::max(tone(TONE_B, out) - bLow[k], -4.f) + all * bAll);
         dR[k] = m * (.55f * same * blush * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 1.f : 12.f) + all * rAll);
+        if (const float u = mixed * step(lack(k), 5, 11); u > 0) {
+            // Còn chừa một phần sắc của ánh sáng để tay không như dán vào ảnh.
+            dB[k] += u * (m * (.9f * (.74f * tone(TONE_B, out) - bLoc[k]) + .4f * (bLoc[k] - bMid[k])) - dB[k]);
+            dR[k] += u * (m * (.9f * (.74f * tone(TONE_R, out) - rLoc[k]) + .4f * (rLoc[k] - rMid[k])) - dR[k]);
+        }
         if (lip > 0) {
             // Môi thâm so với da quanh nó thì sáng lên một phần, theo tỉ lệ nên nếp môi còn nguyên.
             dY[k] += lip * std::clamp((.8f * (yLow[k] + lift) - yLip[k]) * .4f, 0.f, 16.f) * std::min(Y[k] / std::max(yLip[k], 1.f), 1.15f);
