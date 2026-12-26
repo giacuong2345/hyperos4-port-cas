@@ -293,8 +293,8 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
         other.join();
         const double t3 = now();
         SettleInfo i;
-        Settle(first.get(), &first[area], detail.get(), &detail[area], out->y, out->strideY, out->uv, out->strideUV, w, h, ai.data(), &i);
-        LOG("soát chéo: chờ %.0f ms, gộp %.0f ms, bớt trùng %.1f, vân da %.2f -> %.2f, kéo lại %.0f%% da", t3 - t2, now() - t3, i.twice, i.before, i.after, i.back * 100);
+        Settle(first.get(), &first[area], detail.get(), &detail[area], out->y, out->strideY, out->uv, out->strideUV, w, h, crFirst, ai.data(), &i);
+        LOG("soát chéo: chờ %.0f ms, gộp %.0f ms, bớt trùng %.1f, vân da %.2f -> %.2f, kéo lại %.0f%% da, bù sắc %.1f", t3 - t2, now() - t3, i.twice, i.before, i.after, i.back * 100, i.life);
     } else if (enabled("persist.vendor.camera.cas.enhance"))
         noise = EnhancePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, known ? ai.data() : nullptr,
                             enabled("persist.vendor.camera.cas.gpu"), &gpu, &soft);
