@@ -499,6 +499,12 @@ float EnhancePass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool 
         box(around, W, H, std::max(4, std::max(W, H) / 50));
         for (size_t k = 0; k < N; k++) keep[k] += (1 - keep[k]) * .8f * step(.8f - Y[k] / std::max(around[k], 1.f), 0, .2f);
         box(keep, W, H, 2);
+        // Sát mép da: làm nét, tăng tương phản ở đây là ra viền trắng đen quanh ngón tay, má, như cắt dán.
+        Plane rim(N);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) rim[(size_t)y * W + x] = skin[y * 256 / H * 256 + x * 256 / W] > .4f;
+        for (int t = 0; t < 2; t++) box(rim, W, H, std::max(3, std::max(W, H) / 90));
+        for (size_t k = 0; k < N; k++) keep[k] *= 1 - .9f * step(4 * rim[k] * (1 - rim[k]), .1f, .7f);
     }
     // Độ nhiễu: mức chi tiết của các mảng trơn nhất.
     std::vector<int> hist(400);

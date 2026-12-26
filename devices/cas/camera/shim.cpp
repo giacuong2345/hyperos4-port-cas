@@ -41,7 +41,7 @@ double now() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// setprop persist.camera.cas.<tên> 0 là tắt riêng phần đó, không cần build lại.
+// setprop persist.vendor.camera.cas.<tên> 0 là tắt riêng phần đó, không cần build lại.
 bool enabled(const char *name) {
     char v[PROP_VALUE_MAX] = "";
     return __system_property_get(name, v) <= 0 || v[0] != '0';
@@ -108,7 +108,7 @@ EXPORT int MIALGO_CaptureInitWhenLaunch(void **h, int a, int b, uint8_t *c, char
                                         unsigned i, int j) {
     static const auto fn = original<int (*)(void **, int, int, uint8_t *, char *, unsigned, unsigned, unsigned, unsigned, int)>(
         "_Z28MIALGO_CaptureInitWhenLaunchPPviiPhPcjjjji");
-    if (enabled("persist.camera.cas.depth")) DepthPrepare();
+    if (enabled("persist.vendor.camera.cas.depth")) DepthPrepare();
     return fn ? fn(h, a, b, c, d, e, f, g, i, j) : -1;
 }
 
@@ -117,7 +117,7 @@ EXPORT int MIALGO_CaptureInitEachPic(void **h, s_AlgoBokehImg *in, s_AlgoBokehIm
     static const auto fn = original<int (*)(void **, s_AlgoBokehImg *, s_AlgoBokehImg *, AlgoBokehRect, AlgoBokehPoint,
                                             AlgoBokehInterface &, char *, char *)>(
         "_Z25MIALGO_CaptureInitEachPicPPvP14s_AlgoBokehImgS2_13AlgoBokehRect14AlgoBokehPointR18AlgoBokehInterfacePcS7_");
-    if (h && enabled("persist.camera.cas.depth")) keep(*h, in, r, p, s.aperture);
+    if (h && enabled("persist.vendor.camera.cas.depth")) keep(*h, in, r, p, s.aperture);
     return fn ? fn(h, in, aux, r, p, s, a, b) : -1;
 }
 
@@ -164,7 +164,7 @@ EXPORT int MIALGO_CaptureBokehEffectProc(void **h, s_AlgoBokehImg *in, uint8_t *
                                          s_AlgoBokehImg *a, s_AlgoBokehImg *b) {
     static const auto fn = original<int (*)(void **, s_AlgoBokehImg *, uint8_t *, int, s_AlgoBokehImg *, s_AlgoBokehImg *,
                                             s_AlgoBokehImg *)>("_Z29MIALGO_CaptureBokehEffectProcPPvP14s_AlgoBokehImgPhiS2_S2_S2_");
-    if (h && in && out && (in->format == 1 || in->format == 2) && enabled("persist.camera.cas.blur")) {
+    if (h && in && out && (in->format == 1 || in->format == 2) && enabled("persist.vendor.camera.cas.blur")) {
         std::lock_guard<std::mutex> g(lock);
         if (deep.owner && deep.owner == *h) {
             deep.owner = nullptr;
@@ -209,8 +209,8 @@ static int smooth;     // thanh "Mịn da" của app Camera
 static bool natural;   // "Làm đẹp" đang tắt: không gọi bộ làm đẹp gốc, chỉ chạy phần thêm vào
 
 static bool always() {
-    return enabled("persist.camera.cas.auto") &&
-           (enabled("persist.camera.cas.skin") || enabled("persist.camera.cas.enhance"));
+    return enabled("persist.vendor.camera.cas.auto") &&
+           (enabled("persist.vendor.camera.cas.skin") || enabled("persist.vendor.camera.cas.enhance"));
 }
 
 // Bộ camera bỏ qua cả khâu làm đẹp khi mọi thanh trượt bằng 0. Khâu này chỉ có ở ảnh chụp.
@@ -223,9 +223,9 @@ EXPORT void mialgo::MiaNodeSkinBeautifier::updateBeautyParams(void *meta) {
     bool &wanted = *((bool *)this + 0x1a18);   // có thanh nào khác 0 không
     natural = !wanted && always();
     if (natural) wanted = true;
-    if (enabled("persist.camera.cas.enhance") && enabled("persist.camera.cas.gpu")) {
+    if (enabled("persist.vendor.camera.cas.enhance") && enabled("persist.vendor.camera.cas.gpu")) {
         EnhanceWarm();
-        if (enabled("persist.camera.cas.zoom")) MergeWarm();
+        if (enabled("persist.vendor.camera.cas.zoom")) MergeWarm();
     }
 }
 
@@ -233,10 +233,10 @@ EXPORT void mialgo::SkinBeautifier::setUi9_BeautyParamsValue(bool m, int slim, i
                                                              int e, int f, int g, int h, int i, int j, int k, int l) {
     smooth = natural ? 40 : skin;
     static std::once_flag once;
-    if (enabled("persist.camera.cas.skin")) std::call_once(once, SkinPrepare);
+    if (enabled("persist.vendor.camera.cas.skin")) std::call_once(once, SkinPrepare);
     using Fn = void (*)(SkinBeautifier *, bool, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
     // Bộ làm đẹp gốc xoá hết vân da; để nó làm nhẹ, phần da do SkinPass lo.
-    const int own = enabled("persist.camera.cas.skin") ? (skin + 2) / 4 : skin;
+    const int own = enabled("persist.vendor.camera.cas.skin") ? (skin + 2) / 4 : skin;
     ((Fn)(engine_mark + AT_SET))(this, m, slim, eye, own, a, b, c, d, e, f, g, h, i, j, k, l);
 }
 
@@ -251,18 +251,18 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     std::vector<float> ai(2 * 256 * 256);
     const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data());
     float white = 0, skin = 0, noise = 0, soft = 0;
-    if (known && enabled("persist.camera.cas.skin")) {   // không có người thì không đoán da theo màu
+    if (known && enabled("persist.vendor.camera.cas.skin")) {   // không có người thì không đoán da theo màu
         const float level = std::clamp(smooth, 0, 100) / 100.f;
         white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1, ai.data());
         skin = SkinPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, level, ai.data(), known == 2);
     }
-    if (!known && enabled("persist.camera.cas.enhance"))   // cảnh không người: chỉ gỡ ám màu
+    if (!known && enabled("persist.vendor.camera.cas.enhance"))   // cảnh không người: chỉ gỡ ám màu
         white = WhitePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, 1);
     const double t2 = now();
     bool gpu = false;
-    if (enabled("persist.camera.cas.enhance"))
+    if (enabled("persist.vendor.camera.cas.enhance"))
         noise = EnhancePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, known ? ai.data() : nullptr,
-                            enabled("persist.camera.cas.gpu"), &gpu, &soft);
+                            enabled("persist.vendor.camera.cas.gpu"), &gpu, &soft);
     LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, độ mềm %.2f, %.0f + %.0f ms (%s)", out->w, out->h,
         natural ? "mặc định" : "làm đẹp", known, smooth, white, skin * 100, noise, soft, t2 - t, now() - t2, gpu ? "GPU" : "CPU");
     return rc;
@@ -282,7 +282,7 @@ extern "C" EXPORT void zoom_still(void *self, Buffer *in, Buffer *out, unsigned 
                                   const ZoomConfig *cfg, int ten, bool last) {
     const double t = now();
     const bool moon = cfg && cfg->name && !strcmp(cfg->name, "moon");
-    if (enabled("persist.camera.cas.zoom") && enabled("persist.camera.cas.gpu") && in && out && r && !ten && !last && !moon && n >= 3 && n <= 16) {
+    if (enabled("persist.vendor.camera.cas.zoom") && enabled("persist.vendor.camera.cas.gpu") && in && out && r && !ten && !last && !moon && n >= 3 && n <= 16) {
         MergeJob j{};
         bool ok = out->y && out->uv && (out->format == 0x23 || out->format == 0x11);
         for (unsigned k = 0; k < n; k++) {   // mảng gốc, mỗi phần tử 0x50 byte

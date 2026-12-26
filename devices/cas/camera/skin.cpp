@@ -113,7 +113,7 @@ void reach(Plane &M, const Plane &P, const Plane &Y, Plane B, Plane R, int W, in
     const size_t N = M.size();
     std::vector<uint8_t> seen(N);
     std::vector<Spot> run;
-    const int most = std::max(W, H) / 7;
+    const int most = std::max(W, H) / 6;
     for (size_t k = 0; k < N; k++)
         if (M[k] > .6f && P[k] > .5f) { seen[k] = 1; run.push_back({(uint32_t)k, Y[k], B[k], R[k], most}); }
     for (size_t i = 0; i < run.size(); i++) {
@@ -124,12 +124,41 @@ void reach(Plane &M, const Plane &P, const Plane &Y, Plane B, Plane R, int W, in
             const int X = x + (d == 0) - (d == 1), V = y + (d == 2) - (d == 3);
             if (X < 0 || V < 0 || X >= W || V >= H) continue;
             const size_t n = (size_t)V * W + X;
-            if (seen[n] || P[n] < .05f || Y[n] < 30 || std::fabs(Y[n] - Y[s.k]) > 9 || std::fabs(Y[n] - s.y) > 30 ||
-                std::hypot(B[n] - s.b, R[n] - s.r) > 8) continue;
+            if (seen[n] || P[n] < .05f || Y[n] < 30 || std::fabs(Y[n] - Y[s.k]) > 9 || std::fabs(Y[n] - s.y) > 42 ||
+                std::hypot(B[n] - s.b, R[n] - s.r) > 10) continue;
             seen[n] = 1;
             M[n] = std::max(M[n], .95f);
             run.push_back({(uint32_t)n, s.y + .06f * (Y[n] - s.y), s.b + .04f * (B[n] - s.b), s.r + .04f * (R[n] - s.r), s.left - 1});
         }
+    }
+    // Móng tay, nếp gấp lọt giữa mảng da: lấp cho liền, không thì nửa móng màu này nửa móng màu kia.
+    Plane near(M);
+    const int r = std::max(2, std::max(W, H) / 110);
+    box(near, W, H, r); box(near, W, H, r);
+    for (size_t k = 0; k < N; k++) if (P[k] > .05f) M[k] = std::max(M[k], step(near[k], .55f, .75f));
+}
+
+// Mép da theo màu thật của điểm ảnh: so với màu da ngay phía trong và màu nền ngay phía ngoài. Mạng tính ở cỡ nhỏ
+// nên mép của nó lệch hàng chục điểm ảnh, để vậy là thành dải xám hoặc vệt lem dọc cạnh tay.
+void border(Plane &M, const Plane &Y, const Plane &B, const Plane &R, int W, int H) {
+    const size_t N = M.size();
+    const int r = std::max(4, std::max(W, H) / 70), deep = std::max(2, r / 3);
+    Plane in(M), out(N);
+    for (size_t k = 0; k < N; k++) in[k] = M[k] > .5f;
+    box(in, W, H, deep);
+    for (size_t k = 0; k < N; k++) { out[k] = in[k] < .01f; in[k] = in[k] > .97f; }
+    Plane wi(in), wo(out);
+    for (int t = 0; t < 2; t++) { box(wi, W, H, r); box(wo, W, H, r); }
+    const Plane Yi = smooth(Y, in, W, H, r), Bi = smooth(B, in, W, H, r), Ri = smooth(R, in, W, H, r);
+    const Plane Yo = smooth(Y, out, W, H, r), Bo = smooth(B, out, W, H, r), Ro = smooth(R, out, W, H, r);
+    for (size_t k = 0; k < N; k++) {
+        if (wi[k] < .004f || wo[k] < .004f || in[k] > 0) continue;
+        // Độ sáng đổi nhiều ngay trên da (khối ngón tay) nên tính nhẹ hơn sắc màu.
+        const float dy = .5f * (Yi[k] - Yo[k]), db = 1.4f * (Bi[k] - Bo[k]), dr = 1.4f * (Ri[k] - Ro[k]), far = dy * dy + db * db + dr * dr;
+        if (far < 14 * 14) continue;   // da và nền gần giống nhau: để theo mạng
+        const float a = (.5f * (Y[k] - Yo[k]) * dy + 1.4f * ((B[k] - Bo[k]) * db + (R[k] - Ro[k]) * dr)) / far;
+        const float t = step(far, 14 * 14, 24 * 24);
+        M[k] += t * (step(a, .25f, .7f) - M[k]);
     }
 }
 
@@ -209,8 +238,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     const float strength = 1;
     // Tay chân: chân lông, lỗ chân lông bị làm nét thành đốm lem nhem, mắt thường không thấy vậy. Dịu hơn da mặt;
     // sợi lông thật chạy cùng hướng thì bản đồ sợi giữ.
-    float soften = (person ? .12f : .3f) + .36f * level;
-    const float dots = person ? 1 : .45f, held = person ? 1 : .85f;
+    float soften = (person ? .12f : .18f) + .36f * level;
+    const float dots = person ? 1 : .75f, held = person ? 1 : .85f;
     if (!yp || !uv || w < 256 || h < 256 || ys < w || uvs < w) return 0;
     const int q = std::max(2, std::max(w, h) / 1000 & ~1), W = w / q, H = h / q;   // bản thu nhỏ
     const size_t N = (size_t)W * H;
@@ -366,6 +395,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         box(IP, W, H, r); box(II, W, H, r);
         for (size_t k = 0; k < N; k++) M[k] = std::clamp(IP[k] * Y[k] + II[k], 0.f, 1.f) * step(M[k] + P[k], .15f, .7f);
     }
+    if (!person && ai) border(M, Y, B, R, W, H);
     const int s = std::max(W, H);
     // Vân da còn lại sau bộ làm đẹp gốc và lọc nhiễu, và độ chênh sáng tối của khối mặt. Da đã phẳng
     // như sáp thì không làm mịn nữa mà trả lại vân nhẹ; mặt đã bẹt thì làm khối rõ hơn thay vì dịu đi.
