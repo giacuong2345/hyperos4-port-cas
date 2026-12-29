@@ -211,6 +211,9 @@ extern "C" char engine_mark[] __asm__("_ZN6mialgo14SkinBeautifier6now_msEv");
 #define AT_STILL (0x9cd9c - 0x5dd18)
 
 static int smooth;     // thanh "Mịn da" của app Camera
+extern "C" void *meta_utils() __asm__("_ZN6mialgo13MetadataUtils11getInstanceEv");
+extern "C" void meta_tag(void *self, void *meta, unsigned tag, void **data) __asm__("_ZN6mialgo13MetadataUtils11getTagValueEPvjPS1_");
+static float focal;    // mm, 0 nếu không rõ. Ống 5x khoảng 22, ba ống kia đều dưới 9.
 static bool natural;   // "Làm đẹp" đang tắt: không gọi bộ làm đẹp gốc, chỉ chạy phần thêm vào
 
 static bool always() {
@@ -227,6 +230,9 @@ EXPORT void mialgo::MiaNodeSkinBeautifier::updateBeautyParams(void *meta) {
     ((void (*)(MiaNodeSkinBeautifier *, void *))(engine_mark + AT_UPDATE))(this, meta);
     bool &wanted = *((bool *)this + 0x1a18);   // có thanh nào khác 0 không
     natural = !wanted && always();
+    void *lens = nullptr;
+    if (meta) meta_tag(meta_utils(), meta, 0x80002, &lens);   // ANDROID_LENS_FOCAL_LENGTH
+    focal = lens ? *(const float *)lens : 0;
     if (natural) wanted = true;
     if (enabled("persist.vendor.camera.cas.skin") && enabled("persist.vendor.camera.cas.touch")) TouchPrepare();
     if (enabled("persist.vendor.camera.cas.enhance") && enabled("persist.vendor.camera.cas.gpu")) {
@@ -259,6 +265,7 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
     int turn = 0;
     const int known = SkinMask(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data(), &turn);
     float white = 0, skin = 0, noise = 0, soft = 0;
+    const bool tele = focal > 14 && focal < 60;
     bool gpu = false;
     const int w = out->w, h = out->h;
     const size_t area = (size_t)w * h, whole = area + (size_t)w * (h / 2);
@@ -280,7 +287,7 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
             for (int y = 0; y < h / 2; y++) memcpy(&first[area + (size_t)y * w], out->uv + (size_t)y * out->strideUV, w);
             memcpy(detail.get(), first.get(), whole);
             const bool useGpu = enabled("persist.vendor.camera.cas.gpu");
-            other = std::thread([&, useGpu] { noise = EnhancePass(detail.get(), w, &detail[area], w, w, h, crFirst, ai.data(), useGpu, &gpu, &soft); });
+            other = std::thread([&, useGpu] { noise = EnhancePass(detail.get(), w, &detail[area], w, w, h, crFirst, ai.data(), useGpu, &gpu, &soft, tele); });
         }
         if (enabled("persist.vendor.camera.cas.touch"))
             TouchPass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, ai.data(), known == 2, turn);
@@ -297,8 +304,8 @@ EXPORT int mialgo::SkinBeautifier::processYUVArcsoft(MiImageBuffer *in, MiImageB
         LOG("soát chéo: chờ %.0f ms, gộp %.0f ms, bớt trùng %.1f, vân da %.2f -> %.2f, kéo lại %.0f%% da, bù sắc %.1f", t3 - t2, now() - t3, i.twice, i.before, i.after, i.back * 100, i.life);
     } else if (enabled("persist.vendor.camera.cas.enhance"))
         noise = EnhancePass(out->y, out->strideY, out->uv, out->strideUV, out->w, out->h, crFirst, known ? ai.data() : nullptr,
-                            enabled("persist.vendor.camera.cas.gpu"), &gpu, &soft);
-    LOG("ảnh %dx%d: %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, độ mềm %.2f, %.0f + %.0f ms (%s)", out->w, out->h,
+                            enabled("persist.vendor.camera.cas.gpu"), &gpu, &soft, tele);
+    LOG("ảnh %dx%d: ống %.1f mm, %s, người %d, mịn da %d, chỉnh trắng %.1f, da %.1f%%, nhiễu %.2f, độ mềm %.2f, %.0f + %.0f ms (%s)", out->w, out->h, focal,
         natural ? "mặc định" : "làm đẹp", known, smooth, white, skin * 100, noise, soft, t2 - t, now() - t2, gpu ? "GPU" : "CPU");
     return rc;
 }
