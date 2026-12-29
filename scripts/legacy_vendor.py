@@ -19,11 +19,12 @@ import time
 import zipfile
 import zlib
 
+import fetch_speaker
 import patch_camera
 import tune_video
 import usb_audio
 
-T, B, LAUNCHERS, POLICY, NFC_APK, AI, BLUR, GPU = sys.argv[1:9]
+T, B, LAUNCHERS, POLICY, NFC_APK, AI, BLUR, GPU, SPEAKER = sys.argv[1:10]
 V = f"{B}/vendor"
 LABEL = "u:object_r:%s:s0"
 BUILD = os.environ.get("BUILD_ID") or str(int(time.time()))   # port.sh đặt, trùng với tên zip
@@ -775,6 +776,31 @@ def bit_perfect():
     log("công tắc bit-perfect cho DAC USB-C (mặc định tắt)")
 
 
+def speaker():
+    """Loa ngoài dùng bản chỉnh của Mi 10S, phần tai nghe và bảo vệ loa giữ của cas; cas_speaker.rc chọn bản nào."""
+    folder, name, link = "vendor/lib/rfsa/adsp", "misound_res.bin", "/dev/cas_misound.bin"
+    old, new = "misound_res_cas.bin", "misound_res_thyme.bin"
+    src = os.path.join(os.path.dirname(POLICY.rstrip("/")), "audio", "cas_speaker.rc")
+    rc = read(src)
+    if any(f"symlink /{folder}/{x} {link}\n" not in rc for x in (old, new)):
+        die("cas_speaker.rc trỏ sai chỗ")
+    if os.path.islink(f"{B}/{folder}/{name}"):
+        die(f"{name} đã là liên kết")
+    data = fetch_speaker.merge(fetch_speaker.load(SPEAKER, fetch_speaker.THYME),
+                               fetch_speaker.load(f"{B}/{folder}/{name}", fetch_speaker.CAS))
+    if hashlib.sha256(data).hexdigest() != fetch_speaker.OUT:
+        die("bản chỉnh loa ghép ra khác bản đã kiểm tra")
+    os.replace(f"{B}/{folder}/{name}", f"{B}/{folder}/{old}")
+    with open(f"{B}/{folder}/{new}", "wb") as f:
+        f.write(data)
+    for x in (old, new):
+        os.chmod(f"{B}/{folder}/{x}", 0o644)
+        add_meta(B, f"{folder}/{x}", "same_process_hal_file")
+    os.symlink(link, f"{B}/{folder}/{name}")
+    copy_new(src, T, "system_ext/etc/init/cas_speaker.rc", "system_file")
+    log("loa ngoài theo bản chỉnh Mi 10S, giữ bản gốc để chuyển lại")
+
+
 def codecs():
     """Bảng codec của cas chỉ khai bộ giải mã phần cứng bằng tên OMX. Android 17 bỏ OMX
     nên cả bộ c2.qti.* bị ẩn ("not found in xml") và mọi video chạy bằng CPU. Khai
@@ -1385,6 +1411,7 @@ vibrator()
 vulkan()
 gpu()
 bit_perfect()
+speaker()
 codecs()
 wakelock()
 atfwd()

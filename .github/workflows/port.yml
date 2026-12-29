@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.WORKDIR }}/nfc
-          key: nfc-${{ hashFiles('scripts/fetch_nfc.py', 'scripts/fetch_ai.py', 'scripts/fetch_depth.py', 'scripts/fetch_gpu.py', 'devices/cas/camera/xi15/*', 'devices/cas/camera/prebuilt/xi15_rt.o') }}
+          key: nfc-${{ hashFiles('scripts/fetch_nfc.py', 'scripts/fetch_ai.py', 'scripts/fetch_depth.py', 'scripts/fetch_gpu.py', 'scripts/fetch_speaker.py', 'devices/cas/camera/xi15/*', 'devices/cas/camera/prebuilt/xi15_rt.o') }}
 
       - name: Tải kernel Streak
         if: inputs.kernel_run_id != 'none'

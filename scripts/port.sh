@@ -78,6 +78,9 @@ python3 "$ROOT/scripts/fetch_depth.py" "$AI_DIR/depth.dlc"
 # driver GPU 4/2025 cho Adreno 650
 python3 "$ROOT/scripts/fetch_gpu.py" "${NFC_CACHE:-$WORK/dl}/gpu"
 python3 -B "$ROOT/devices/$DEVICE/gpu819/make.py" "${NFC_CACHE:-$WORK/dl}/gpu" "$WORK/gpu"
+# bản chỉnh loa ngoài của Mi 10S
+SPEAKER="${NFC_CACHE:-$WORK/dl}/misound_thyme.bin"
+python3 "$ROOT/scripts/fetch_speaker.py" "$SPEAKER"
 # bộ xoá phông ảnh của Xiaomi 15, lấy từ odm của ROM nguồn (bản port không dùng odm này)
 XI15_DIR="${NFC_CACHE:-$WORK/dl}/xi15"; XI15_ODM=""
 [ -f "$XI15_DIR/libcas_dsp.so" ] || XI15_ODM=odm
@@ -333,7 +336,7 @@ fi
 
 # 4e. Sửa vendor/odm và system để hai bên chạy được với nhau
 python3 "$ROOT/scripts/legacy_vendor.py" "$T" "$B" \
-  "$ROOT/devices/$DEVICE/launchers/prebuilt" "$ROOT/devices/$DEVICE/seccomp" "$NFC_APK" "$AI_DIR" "$XI15_DIR" "$WORK/gpu"
+  "$ROOT/devices/$DEVICE/launchers/prebuilt" "$ROOT/devices/$DEVICE/seccomp" "$NFC_APK" "$AI_DIR" "$XI15_DIR" "$WORK/gpu" "$SPEAKER"
 
 # 4e'. Bỏ app thừa để giảm dung lượng
 while read -r rel; do
