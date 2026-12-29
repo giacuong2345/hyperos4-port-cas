@@ -18,7 +18,7 @@ URL = ("https://raw.githubusercontent.com/TheMuppets/proprietary_vendor_xiaomi_t
        "192baed19c284d173f8901cd73a02f29c0ccc42b/proprietary/vendor/lib/rfsa/adsp/misound_res_spk.bin")
 THYME = "cc5c01e6614408a5a6a1f172ddde6d0d73542c89a3178a149aa50e184568882a"
 CAS = "311e27ab1f52b6b4224a18a4a07dcd08c485adfcd8e776a22edb7a74c9271eef"
-OUT = "b7ff81a7af6bb7b94cc27efaa0231d6107eac4334f409eb13cb5b3184c2223bb"
+OUT = "c3c294f37e4ce01c134bf2f122b1fbed762c6c8b4b12668ecb8934af63907d28"
 
 
 def save(path, data):
@@ -81,7 +81,6 @@ def merge(thyme, cas):
     start = thyme.index(b"NORM")
     normal = thyme[start + 8:thyme.index(b"ENDM", start)]
     bass = dict(params(normal, b"PBE0"))
-    bass[struct.pack("<I", 1)] = struct.pack("<f", -160)  # mọi file định dạng cũ đều để mức này
     end = 8 + struct.unpack_from("<I", cas, 4)[0]
     p = out.index(b"ENDP")
     for q in range(p, end - 11, 4):

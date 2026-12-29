@@ -1326,6 +1326,20 @@ def brightness_scale():
         f.write(a)
     shutil.copymode(apk, apk + ".tmp")
     os.replace(apk + ".tmp", apk)
+    # Driver đèn nền của cas chỉ giữ 13 bit cuối nên quá nửa thanh là quay về tối. Đổi về thang 4095 cũ tại đó.
+    lib = f"{V}/lib64/hw/lights.kona.so"
+    with open(lib, "rb") as f:
+        d = bytearray(f.read())
+    for mask in (0x12003114, 0x12002D14):               # and w20, w8, #0x1fff ; and w20, w8, #0xfff
+        code = struct.pack("<I", mask)
+        if d.count(code) != 1:
+            die("lights.kona.so khác bản đã kiểm tra")
+        at = d.index(code)
+        d[at:at + 4] = struct.pack("<I", 0x53023514)    # ubfx w20, w8, #2, #12
+    with open(lib + ".tmp", "wb") as f:
+        f.write(d)
+    shutil.copymode(lib, lib + ".tmp")
+    os.replace(lib + ".tmp", lib)
     log("thanh độ sáng trong Cài đặt dùng cùng thang với trung tâm điều khiển")
 
 
