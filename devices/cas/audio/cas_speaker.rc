@@ -1,9 +1,10 @@
-# Loa ngoài dùng bản chỉnh của Mi 10S, bản gốc của cas vẫn nằm bên cạnh.
-# Về loa gốc: su -c 'setprop persist.sys.cas.loa_goc 1; reboot' (đổi 1 thành 0 để dùng lại bản Mi 10S).
+# Loa ngoài dùng bản chỉnh gốc của cas. Bản của Mi 10S nằm bên cạnh nhưng mặc định tắt: trên máy thật nó làm
+# mất tiếng và chỉnh âm lượng bị trễ.
+# Bật để thử: su -c 'setprop persist.sys.cas.loa_10s 1; reboot' (đổi 1 thành 0 để tắt).
 # misound_res.bin là liên kết tới đường dẫn dưới đây. Liên kết chỉ tạo được một lần nên khối sau không có tác
 # dụng khi khối trước đã chạy.
-on load-bpf-programs && property:persist.sys.cas.loa_goc=1
-    symlink /vendor/lib/rfsa/adsp/misound_res_cas.bin /dev/cas_misound.bin
+on load-bpf-programs && property:persist.sys.cas.loa_10s=1
+    symlink /vendor/lib/rfsa/adsp/misound_res_thyme.bin /dev/cas_misound.bin
 
 on load-bpf-programs
-    symlink /vendor/lib/rfsa/adsp/misound_res_thyme.bin /dev/cas_misound.bin
+    symlink /vendor/lib/rfsa/adsp/misound_res_cas.bin /dev/cas_misound.bin

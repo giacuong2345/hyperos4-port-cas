@@ -777,7 +777,7 @@ def bit_perfect():
 
 
 def speaker():
-    """Loa ngoài dùng bản chỉnh của Mi 10S, phần tai nghe và bảo vệ loa giữ của cas; cas_speaker.rc chọn bản nào."""
+    """Thêm bản chỉnh loa ngoài của Mi 10S bên cạnh bản gốc; cas_speaker.rc chọn bản nào, mặc định là gốc."""
     folder, name, link = "vendor/lib/rfsa/adsp", "misound_res.bin", "/dev/cas_misound.bin"
     old, new = "misound_res_cas.bin", "misound_res_thyme.bin"
     src = os.path.join(os.path.dirname(POLICY.rstrip("/")), "audio", "cas_speaker.rc")
@@ -798,7 +798,7 @@ def speaker():
         add_meta(B, f"{folder}/{x}", "same_process_hal_file")
     os.symlink(link, f"{B}/{folder}/{name}")
     copy_new(src, T, "system_ext/etc/init/cas_speaker.rc", "system_file")
-    log("loa ngoài theo bản chỉnh Mi 10S, giữ bản gốc để chuyển lại")
+    log("thêm bản chỉnh loa Mi 10S (mặc định tắt)")
 
 
 def codecs():
