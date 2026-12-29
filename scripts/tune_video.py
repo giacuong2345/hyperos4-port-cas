@@ -303,9 +303,9 @@ def steady(t, lens):
 # Mức khuếch đại tối đa trong lúc còn giữ từng nấc màn trập (ms).
 SHUTTER = {"main": {10: 32, 20: 96}, "ultra_wide": {10: 32, 20: 64}, "tele2x": {10: 32}, "tele5x": {10: 32}, "front": {10: 4, 20: 12}}
 # Ảnh chụp (bảng chung của mỗi ống). Ảnh zoom được gộp từ 10 khung nên chịu thêm hạt được; ống 0,5x
-# không gộp và ít lộ nhoè nên đổi ít. Mốc cuối giữ nguyên: chỗ rất tối vẫn sáng như cũ.
+# không gộp và ít lộ nhoè nên đổi ít. Camera trước cũng không gộp: đẩy khuếch đại nhiều là da đầy nhiễu. Mốc cuối giữ nguyên: chỗ rất tối vẫn sáng như cũ.
 PHOTO = {"main": {10: 16}, "ultra_wide": {20: 10, 30: 18, 40: 34}, "tele2x": {10: 10, 20: 24, 30: 72},
-         "tele5x": {10: 12, 20: 40, 30: 96}, "front": {10: 1.6, 20: 4, 30: 8, 40: 12, 50: 16, 60: 20}}
+         "tele5x": {10: 12, 20: 40, 30: 96}, "front": {10: 1.3, 20: 2.6, 30: 5, 40: 9, 50: 13, 60: 17}}
 
 
 def shutter(t, lens):
@@ -361,29 +361,61 @@ def shutter(t, lens):
     return count.get(2, 0), count.get(None, 0)
 
 
-def denoise(t):
-    """Bộ lọc nhiễu của ISP (HNR) làm bết tóc, lông. Bảng của nó chia theo mức khuếch đại cảm biến, càng
-    tối lọc càng mạnh. Giữ nguyên mọi số lọc, chỉ dời ngưỡng cho ảnh chụp: từ mức 2,5 trở lên dùng bảng
-    vốn dành cho mức thấp hơn 1,6 lần. Nhiễu dư ở mảng trơn do EnhancePass lọc, nó biết chừa sợi ra."""
-    done, moved = set(), 0
+# Lọc nhiễu của ISP rồi làm nét ngay sau đó: ảnh tối bị miết thành vệt, vệt lại được kẻ đậm, nhìn như tranh sơn dầu.
+# Bảng của mỗi bộ chia theo mức khuếch đại cảm biến. Hai bộ lọc giữ nguyên mọi số, chỉ dời ngưỡng: từ mức 2,5 trở lên
+# dùng bảng vốn dành cho mức thấp hơn chừng này lần. Nhiễu còn lại do EnhancePass và SkinPass lọc, chúng biết chừa sợi ra.
+SHIFT = {"hnr10": (1088, 2.1), "anr10": (48, 1.4)}
+KEEP_SHARP = {"front": .35}     # phần độ nét còn lại ở chỗ tối; ống sau gộp nhiều khung, ít nhiễu hơn nên giữ nhiều hơn
+
+
+def zones(t, block, rec):
+    """Vị trí các vùng sáng trong những bảng chỉ dành cho ảnh chụp."""
+    use = {}
     for i, (name, mode, _, _) in list(t.sym.items()):
-        if name not in ("hnr10_ipe", "hnr10_bps") or t.usecase(mode) != SNAPSHOT:
+        if name.startswith(block + "_"):
+            for a in t.under(i, f"mod_{block}_aec_data"):
+                use.setdefault(a, set()).add(t.usecase(mode))
+    for a, modes in use.items():
+        if modes != {SNAPSHOT}:
             continue
-        for a in t.under(i, "mod_hnr10_aec_data"):
-            _, _, o, size = t.sym[a]
-            if a in done:
-                continue
-            done.add(a)
-            if not size or size % 1088:
-                raise SystemExit(f"{t.path}: bảng lọc nhiễu lạ")
-            for p in range(o, o + size, 1088):
+        _, _, o, size = t.sym[a]
+        if not size or size % rec:
+            raise SystemExit(f"{t.path}: bảng {block} lạ")
+        yield o, size
+
+
+def denoise(t):
+    moved = {}
+    for block, (rec, far) in SHIFT.items():
+        for o, size in zones(t, block, rec):
+            for p in range(o, o + size, rec):
                 v = t.floats(p, 8)      # độ sáng từ, đến; khuếch đại từ, đến; xen kẽ số 0
-                if any(v[1::2]) or not 1 <= v[4] <= v[6] <= 300:
-                    raise SystemExit(f"{t.path}: vùng lọc nhiễu lạ")
+                if any(v[1::2]) or not 1 <= v[4] <= v[6] <= 400:
+                    raise SystemExit(f"{t.path}: vùng {block} lạ")
                 for at in (4, 6):
-                    struct.pack_into("<f", t.d, p + at * 4, v[at] * (1 + .6 * step(v[at], 1, 2.5)))
-            moved += size > 1088
+                    struct.pack_into("<f", t.d, p + at * 4, v[at] * (1 + (far - 1) * step(v[at], 1, 2.5)))
+            moved[block] = moved.get(block, 0) + (size > rec)
     return moved
+
+
+def calm(t, lens):
+    """Bớt làm nét ảnh chụp khi tối; đủ sáng (khuếch đại dưới 2) thì gần như không đổi."""
+    keep, n = KEEP_SHARP.get(lens, .5), 0
+    for o, size in zones(t, "asf30", ASF * 4):
+        for p in range(o, o + size, ASF * 4):
+            v = t.floats(p, 8)
+            if any(v[1::2]) or not 1 <= v[4] <= v[6] <= 400 or v[6] > 3 * v[4]:   # vùng phủ mọi mức sáng: để nguyên
+                continue
+            k = 1 - (1 - keep) * step(v[4], 1, 8)
+            if k == 1:
+                continue
+            n += 1
+            for at in (226, 648):       # hệ số mép sáng và mép tối của lớp mịn, rồi của lớp thô
+                c = t.floats(p + at * 4, 128)
+                if min(c) < 0 or max(c) > 7.99:
+                    raise SystemExit(f"{t.path}: hệ số làm nét lạ")
+                struct.pack_into("<128f", t.d, p + at * 4, *(x * k for x in c))
+    return n
 
 
 def main(folder):
@@ -401,14 +433,14 @@ def main(folder):
         c, s, e, (x, still) = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
         m, n = match(t, lens), matrix(t, lens)
         remember(t, lens)
-        h = denoise(t)
-        if not h or not c or not e or not x or not still or len(t.d) != size:
+        h, q = denoise(t), calm(t, lens)
+        if len(h) != len(SHIFT) or not q or not c or not e or not x or not still or len(t.d) != size:
             raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x}, {still}, lọc nhiễu {h})")
         with open(path + ".new", "wb") as f:
             f.write(t.d)
         os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
         os.replace(path + ".new", path)
-        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng; ảnh: {still} bảng phơi sáng, {h} bảng lọc nhiễu"
+        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng; ảnh: {still} bảng phơi sáng, {sum(h.values())} bảng lọc nhiễu, {q} vùng bớt nét"
               + (f", {m} bảng màu, {n} ma trận màu" if m else ""))
 
 
