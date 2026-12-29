@@ -228,6 +228,61 @@ Plane lips(const Plane &Y, Plane B, Plane R, const Plane &F, int W, int H) {
     box(L, W, H, 1);
     return L;
 }
+// Selfie: mặt chiếm nửa ảnh nên mảng loang (má, mũi đỏ, quầng mắt, viền hàm vàng, cổ khác mặt) to hơn cỡ tính
+// theo ảnh, các bước trước bỏ sót. Đo theo cỡ từng khuôn mặt: lấy sắc giữa của mặt đó, theo độ sáng, rồi ép phần
+// lệch về mức da thật vẫn có. Mỗi người giữ tông da riêng.
+void even(const Plane &M, const Plane &face, const Plane &Y, const Plane &dY, const Plane &B, const Plane &R, Plane &dB, Plane &dR, int W, int H) {
+    struct Face { float x, y, size, b, r; };
+    const size_t N = M.size();
+    std::vector<Face> all;
+    std::vector<uint8_t> seen(N);
+    std::vector<uint32_t> run;
+    Plane eb(N), er(N);
+    for (size_t k = 0; k < N; k++) {
+        const float y = Y[k] + dY[k];
+        eb[k] = B[k] + dB[k] - tone(TONE_B, y); er[k] = R[k] + dR[k] - tone(TONE_R, y);
+    }
+    for (size_t k0 = 0; k0 < N; k0++) {
+        if (seen[k0] || face[k0] < .6f) continue;
+        flood((uint32_t)k0, W, N, seen, run, [&](size_t n) { return face[n] >= .6f; });
+        const float size = std::sqrt((float)run.size());
+        if (size < 40) continue;
+        double x = 0, y = 0;
+        std::vector<float> b, r;
+        for (uint32_t k : run) {
+            x += k % W; y += k / W;
+            if (M[k] > .7f && Y[k] > 40 && Y[k] < 235) { b.push_back(eb[k]); r.push_back(er[k]); }
+        }
+        if (b.size() < run.size() / 4) continue;
+        auto mid = [](std::vector<float> &v) { std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
+        all.push_back({(float)(x / run.size()), (float)(y / run.size()), size, mid(b), mid(r)});
+    }
+    if (all.empty()) return;
+    std::sort(all.begin(), all.end(), [](const Face &a, const Face &b) { return a.size > b.size; });
+    if (all.size() > 6) all.resize(6);
+    const int fine = std::max(2, (int)(all[0].size / 34));
+    const Plane sb = smooth(eb, M, W, H, fine), sr = smooth(er, M, W, H, fine);
+    rows(H, [&](int from, int to) {
+        for (int y = from; y < to; y++)
+            for (int x = 0; x < W; x++) {
+                const size_t k = (size_t)y * W + x;
+                if (M[k] < .02f) continue;
+                float w = 1e-12f, b = 0, r = 0;
+                for (const Face &f : all) {
+                    const float g = std::exp(-((x - f.x) * (x - f.x) + (y - f.y) * (y - f.y)) / (1.3f * f.size * f.size)) + 1e-9f * f.size;
+                    w += g; b += g * f.b; r += g * f.r;
+                }
+                b = sb[k] - b / w; r = sr[k] - r / w;
+                const float far = std::hypot(b, r);
+                if (far < .5f) continue;
+                // Má hồng nhẹ thì chừa nhiều hơn; lệch quá xa là hình vẽ, tóc, đồ vật chứ không phải da.
+                const float most = r > 0 && b > -3 ? 5.5f : 3.f, left = most * std::tanh(.62f * far / most);
+                const float odd = std::hypot(eb[k] - sb[k], er[k] - sr[k]);   // mắt, mép môi khác hẳn da quanh nó
+                const float go = M[k] * (1 - left / far) * (1 - step(far, 26, 40)) * (1 - step(odd, 7, 15)) * step(Y[k], 25, 55) * (1 - step(Y[k], 232, 250));
+                dB[k] -= go * b; dR[k] -= go * r;
+            }
+    });
+}
 }  // namespace
 
 float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crFirst, float level,
@@ -545,6 +600,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         dR[k] += rest * castR; dB[k] += rest * castB;
         M[k] = std::max(m, .05f * lip);   // môi vẫn được ghi ra, vân gần như nguyên
     }
+    if (person) even(M, P0, Y, dY, B, R, dB, dR, W, H);
     // Hạt mịn cỡ lỗ chân lông, không đều hướng nào, độ lệch chuẩn 1; chỉ ở kênh sáng.
     const int T = 256;
     Plane pore;
