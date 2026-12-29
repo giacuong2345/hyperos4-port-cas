@@ -19,6 +19,9 @@ const float TONE_Y[] = {60, 100, 143, 163, 180, 198, 215, 255};
 // là "không đủ trắng"; vẫn trong khoảng da tự nhiên (khoảng 52 tới 55 độ trong CIELAB).
 const float TONE_B[] = {-12.0f, -15.9f, -17.1f, -17.0f, -15.9f, -14.2f, -11.8f, -3.8f};
 const float TONE_R[] = {16.6f, 20.4f, 21.6f, 20.8f, 19.6f, 17.6f, 14.3f, 4.8f};
+// Sắc da chân dung Douyin theo độ sáng (CIELAB: đậm 11 tới 18, quanh 50 độ).
+constexpr float CLEAR_B[] = {-11.0f, -13.5f, -14.8f, -14.4f, -14.0f, -12.8f, -9.5f, -3.4f};
+constexpr float CLEAR_R[] = {15.0f, 17.5f, 19.4f, 19.5f, 19.6f, 18.4f, 14.0f, 4.8f};
 float tone(const float *t, float y) {
     int i = 0;
     while (i < 6 && y > TONE_Y[i + 1]) i++;
@@ -231,8 +234,8 @@ Plane lips(const Plane &Y, Plane B, Plane R, const Plane &F, int W, int H) {
 // Selfie: mặt chiếm nửa ảnh nên mảng loang (má, mũi đỏ, quầng mắt, viền hàm vàng, cổ khác mặt) to hơn cỡ tính
 // theo ảnh, các bước trước bỏ sót. Đo theo cỡ từng khuôn mặt: lấy sắc giữa của mặt đó, theo độ sáng, rồi ép phần
 // lệch về mức da thật vẫn có. Mỗi người giữ tông da riêng.
-void even(const Plane &M, const Plane &face, const Plane &Y, const Plane &dY, const Plane &B, const Plane &R, Plane &dB, Plane &dR, int W, int H) {
-    struct Face { float x, y, size, b, r; };
+void even(const Plane &M, const Plane &face, const Plane &L, const Plane &Y, const Plane &dY, const Plane &B, const Plane &R, Plane &dB, Plane &dR, int W, int H) {
+    struct Face { float x, y, size, b, r, ux, uy, tb, tr, lb, lr; };   // ux, uy: hướng từ giữa mặt xuống môi, (0, 0) là không thấy môi; tb, tr: dời chung; lb, lr: dời môi
     const size_t N = M.size();
     std::vector<Face> all;
     std::vector<uint8_t> seen(N);
@@ -247,33 +250,72 @@ void even(const Plane &M, const Plane &face, const Plane &Y, const Plane &dY, co
         flood((uint32_t)k0, W, N, seen, run, [&](size_t n) { return face[n] >= .6f; });
         const float size = std::sqrt((float)run.size());
         if (size < 40) continue;
-        double x = 0, y = 0;
-        std::vector<float> b, r;
+        double x = 0, y = 0, lx = 0, ly = 0, lw = 0;
+        std::vector<float> b, r, l, cb, cr;
         for (uint32_t k : run) {
             x += k % W; y += k / W;
-            if (M[k] > .7f && Y[k] > 40 && Y[k] < 235) { b.push_back(eb[k]); r.push_back(er[k]); }
+            lx += L[k] * (k % W); ly += L[k] * (k / W); lw += L[k];
+            if (M[k] > .7f && Y[k] > 40 && Y[k] < 235) { b.push_back(eb[k]); r.push_back(er[k]); l.push_back(Y[k] + dY[k]); cb.push_back(dB[k]); cr.push_back(dR[k]); }
         }
         if (b.size() < run.size() / 4) continue;
         auto mid = [](std::vector<float> &v) { std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
-        all.push_back({(float)(x / run.size()), (float)(y / run.size()), size, mid(b), mid(r)});
+        x /= run.size(); y /= run.size();
+        float ux = 0, uy = 0;
+        if (lw > 20) {
+            ux = (float)(lx / lw - x); uy = (float)(ly / lw - y);
+            const float n = std::hypot(ux, uy);
+            if (n > .12f * size) { ux /= n; uy /= n; } else ux = uy = 0;
+        }
+        // Chân dung kiểu Douyin (đo trên mười ảnh mẫu): da trong, trắng hồng, ít vàng cam. Dời cả khuôn mặt một
+        // phần về đó, không quá vài mức, nên ai da nâu vẫn ra da nâu; má hồng, son không đổi theo.
+        const float mb = mid(b), mr = mid(r), at = mid(l), some = .7f * step(at, 70, 135) * (1 - step(at, 225, 245));
+        const float gb = tone(CLEAR_B, at) - tone(TONE_B, at) - mb, gr = tone(CLEAR_R, at) - tone(TONE_R, at) - mr;
+        // Da được gỡ vàng thì son cũng bị ám y như vậy, phải gỡ theo, không thì son hồng hoá cam.
+        const float tb = some * std::clamp(gb, -2.f, 9.f), tr = some * std::clamp(gr, -5.f, 5.f);
+        all.push_back({(float)x, (float)y, size, mb, mr, ux, uy, tb, tr,
+                       .9f * std::clamp(mid(cb) + tb, 0.f, 12.f), .5f * std::clamp(mid(cr) + tr, 0.f, 8.f)});
     }
     if (all.empty()) return;
     std::sort(all.begin(), all.end(), [](const Face &a, const Face &b) { return a.size > b.size; });
     if (all.size() > 6) all.resize(6);
     const int fine = std::max(2, (int)(all[0].size / 34));
     const Plane sb = smooth(eb, M, W, H, fine), sr = smooth(er, M, W, H, fine);
+    // Trang điểm (má hồng, phấn mắt) nằm đối xứng hai bên mặt, vết loang thì không. Tìm sắc hồng ở phía bên kia
+    // trục mũi, lấy chỗ hồng nhất quanh điểm soi gương vì mặt thường hơi nghiêng.
+    auto makeup = [&](const Face &f, int x, int y, float own) {
+        if (f.ux == 0 && f.uy == 0) return 0.f;
+        const float side = (x - f.x) * f.uy - (y - f.y) * f.ux;   // khoảng cách có dấu tới trục
+        const float off = step(std::fabs(side), .1f * f.size, .2f * f.size) * (1 - step(std::fabs(side), .75f * f.size, .95f * f.size));
+        if (off <= 0) return 0.f;
+        const float mx = x - 2 * side * f.uy, my = y + 2 * side * f.ux, d = .09f * f.size;
+        float other = 0;
+        for (int j = -1; j <= 1; j++)
+            for (int i = -1; i <= 1; i++) {
+                const int u = (int)(mx + i * d), v = (int)(my + j * d);
+                if (u < 0 || v < 0 || u >= W || v >= H) continue;
+                const size_t n = (size_t)v * W + u;
+                if (M[n] > .5f) other = std::max(other, sr[n] - f.r);
+            }
+        return off * std::min(own, 1.25f * other);
+    };
     rows(H, [&](int from, int to) {
         for (int y = from; y < to; y++)
             for (int x = 0; x < W; x++) {
                 const size_t k = (size_t)y * W + x;
-                if (M[k] < .02f) continue;
-                float w = 1e-12f, b = 0, r = 0;
+                if (M[k] < .02f && L[k] < .02f) continue;
+                float w = 1e-12f, b = 0, r = 0, paint = 0, tb = 0, tr = 0, lb = 0, lr = 0;
                 for (const Face &f : all) {
                     const float g = std::exp(-((x - f.x) * (x - f.x) + (y - f.y) * (y - f.y)) / (1.3f * f.size * f.size)) + 1e-9f * f.size;
-                    w += g; b += g * f.b; r += g * f.r;
+                    w += g; b += g * f.b; r += g * f.r; tb += g * f.tb; tr += g * f.tr; lb += g * f.lb; lr += g * f.lr;
+                    if (g > .02f && sr[k] - f.r > 1) paint += g * makeup(f, x, y, sr[k] - f.r);
                 }
                 b = sb[k] - b / w; r = sr[k] - r / w;
+                const float keep = r > 1 ? std::clamp(paint / w / r, 0.f, 1.f) : 0;   // phần hồng là trang điểm
+                b *= 1 - keep; r *= 1 - keep;
                 const float far = std::hypot(b, r);
+                dB[k] += L[k] * lb / w; dR[k] += L[k] * lr / w;
+                const float in = M[k] * (1 - step(far, 26, 40)) * step(Y[k], 25, 80) * (1 - step(Y[k], 236, 252));
+                dB[k] += in * tb / w; dR[k] += in * tr / w;
                 if (far < .5f) continue;
                 // Má hồng nhẹ thì chừa nhiều hơn; lệch quá xa là hình vẽ, tóc, đồ vật chứ không phải da.
                 const float most = r > 0 && b > -3 ? 5.5f : 3.f, left = most * std::tanh(.62f * far / most);
@@ -529,7 +571,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             int i = 0;
             while (i < 255 && (c += bright[i]) * 2 < n) i++;
             faceY = (float)i;
-            need = std::clamp((184 - 18 * (1 - step((float)high, 70, 150)) - faceY) * (.72f + .16f * back), 0.f, 46 + 18 * back);
+            need = std::clamp((189 - 18 * (1 - step((float)high, 70, 150)) - faceY) * (.82f + .08f * back), 0.f, 46 + 18 * back);
         }
     }
     const float extra = std::clamp((TARGET_Y - mean) * .24f * level, 0.f, 18 * level);
@@ -588,11 +630,13 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             // Môi thâm so với da quanh nó thì sáng lên một phần, theo tỉ lệ nên nếp môi còn nguyên.
             dY[k] += lip * std::clamp((.8f * (yLow[k] + lift) - yLip[k]) * .4f, 0.f, 16.f) * std::min(Y[k] / std::max(yLip[k], 1.f), 1.15f);
             // Môi sáng lên thì màu lên theo, không thì trông bạc. Môi đã đậm màu (có son) chỉ chỉnh nhẹ.
-            const float c = std::hypot(B[k], R[k]) / std::max(Y[k], 40.f), pale = 1 - step(c, .3f, .5f);
+            const float pale = 1 - step(std::hypot(bLip[k], rLip[k]) / std::max(yLip[k], 40.f), .17f, .25f);   // 1: môi mộc, 0: đã có son
             const float gain = std::min((Y[k] + dY[k]) / std::max(Y[k], 40.f), 1.25f) * (1 + .09f * pale) - 1;
-            // Dời sắc môi về đỏ cam, tính theo cả mảng môi để không loang.
+            // Môi mộc nhợt, thâm tím thì dời về hồng san hô, tính theo cả mảng môi để không loang. Đã có son thì giữ
+            // đúng màu son, chỉ gỡ khi ngả hẳn sang tím.
             const float moveR = green * .8f * rGap, moveB = green * .8f * bGap;   // cùng bị đèn ám như da
-            const float want = -.56f * (rLip[k] + moveR) - bLip[k] - moveB, warm = (.28f + .22f * pale) * std::clamp(want, -13.f, 3 + 7 * green);
+            const float r1 = rLip[k] + moveR, b1 = bLip[k] + moveB;
+            const float warm = .5f * pale * std::clamp(-.36f * r1 - b1, -12.f, 2 + 5 * green) + .3f * (1 - pale) * std::clamp(-.1f * r1 - b1, -12.f, 0.f);
             dR[k] += lip * (std::clamp(.6f * gain * R[k], 0.f, 8.f) + moveR);
             dB[k] += lip * (std::clamp(gain * B[k], -6.f, 6.f) + warm + moveB);
         }
@@ -600,7 +644,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         dR[k] += rest * castR; dB[k] += rest * castB;
         M[k] = std::max(m, .05f * lip);   // môi vẫn được ghi ra, vân gần như nguyên
     }
-    if (person) even(M, P0, Y, dY, B, R, dB, dR, W, H);
+    if (person) even(M, P0, L, Y, dY, B, R, dB, dR, W, H);
     // Hạt mịn cỡ lỗ chân lông, không đều hướng nào, độ lệch chuẩn 1; chỉ ở kênh sáng.
     const int T = 256;
     Plane pore;

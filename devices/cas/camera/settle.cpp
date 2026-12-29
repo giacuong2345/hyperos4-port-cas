@@ -27,9 +27,9 @@ inline float shared(float a, float b) { return a * b > 0 ? .65f * (std::fabs(a) 
 // Dưới a giữ nguyên, càng xa càng nén, không bao giờ quá b.
 inline float cap(float x, float a, float b) { return x <= a ? x : a + (b - a) * (1 - std::exp(-(x - a) / (b - a))); }
 
-// Sắc da khoẻ (hồng, hơi ấm) theo độ sáng, Cb và Cr trừ 128; quanh 50 độ, đậm khoảng 24 trong CIELAB.
+// Sắc da khoẻ (hồng, hơi ấm) theo độ sáng, Cb và Cr trừ 128; quanh 50 độ, đậm khoảng 18 trong CIELAB như chân dung Douyin.
 void healthy(float y, float &cb, float &cr) {
-    static const float at[] = {30, 70, 110, 150, 185, 215, 250}, b[] = {-7, -13, -17, -18.5f, -17, -13, -3}, r[] = {10, 19, 25, 26, 24, 19, 4};
+    static const float at[] = {30, 70, 110, 150, 185, 215, 250}, b[] = {-6, -11, -14, -15, -14, -11, -2.5f}, r[] = {9, 16, 20.5f, 21.5f, 20.5f, 17, 4};
     int i = 0;
     while (i < 5 && y > at[i + 1]) i++;
     const float t = std::clamp((y - at[i]) / (at[i + 1] - at[i]), 0.f, 1.f);
@@ -105,7 +105,7 @@ void Settle(const uint8_t *oy, const uint8_t *ouv, const uint8_t *ey, const uint
     for (int t = 0; t < 14; t++) { blur(wide, g.W, g.H); blur(dark, g.W, g.H); blur(part, g.W, g.H); }
     for (size_t i = 0; i < N; i++) {
         if (skin[i] > 0 && part[i] > .02f) {
-            const float move = std::fabs(wide[i] / part[i]), most = 34 - 21 * step(dark[i] / part[i], 45, 115);
+            const float move = std::fabs(wide[i] / part[i]), most = 34 - 16 * step(dark[i] / part[i], 45, 115);
             if (move > .5f) keep[i] = 1 - skin[i] * (1 - cap(move, .45f * most, most) / move);
         }
         const float left = std::copysign(cap(std::fabs(want[i] * keep[i]), 26, 48), want[i]);
