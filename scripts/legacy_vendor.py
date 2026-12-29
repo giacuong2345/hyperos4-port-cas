@@ -1134,6 +1134,175 @@ def compositor():
     log("SurfaceFlinger không còn gọi phần mở rộng HWC của Xiaomi 15 ở mỗi khung hình")
 
 
+def elf_sections(d):
+    shoff, = struct.unpack_from("<Q", d, 40)
+    size, count, names = struct.unpack_from("<HHH", d, 58)
+    s = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * size) for i in range(count)]
+    at = s[names][4]
+    return s, [bytes(d[at + x[0]:d.index(0, at + x[0])]).decode() for x in s]
+
+
+def lock_dim():
+    """Màn hình khoá bật chế độ siêu sáng cho vân tay rồi phủ lớp đen để bù. Lớp đen lấy độ sáng từ
+    /dev/mi_display/disp_feature mà kernel của cas không có, nên đứng yên một mức và thanh kéo độ sáng không
+    tác dụng. Thay hai hàm của FodMonitorThread bằng bản đọc sysfs, xem devices/cas/fod/lockdim.c."""
+    lib = f"{T}/system_ext/lib64/libmisurfaceflinger.so"
+    with open(lib, "rb") as f:
+        d = bytearray(f.read())
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(f"{root}/devices/cas/fod/lockdim.o", "rb") as f:
+        o = f.read()
+    sec, name = elf_sections(d)
+    dynsym = next(s for s in sec if s[1] == 11)
+    text, plt = sec[name.index(".text")], sec[name.index(".plt")]
+    strings = sec[dynsym[6]][4]
+    symbols = [struct.unpack_from("<IBBHQQ", d, x) for x in range(dynsym[4], dynsym[4] + dynsym[5], 24)]
+
+    def symname(i):
+        x = strings + symbols[i][0]
+        return bytes(d[x:d.index(0, x)]).decode()
+
+    where = {symname(i): s for i, s in enumerate(symbols) if s[3]}
+    thread, impl = "_ZN7android16FodMonitorThread", "_ZN7android20MiSurfaceFlingerImpl"
+    spots = {}
+    for section, func in ((".text.ready", "10readyToRunEv"), (".text.loop", "10threadLoopEv")):
+        if thread + func not in where:
+            die(f"libmisurfaceflinger.so không còn FodMonitorThread {func}")
+        spots[section] = where[thread + func][4:6]
+    # Vị trí các biến trong đối tượng phải đúng như lockdim.c dùng
+    for func, code in ((thread + "20getCurrentBrightnessEv", 0xB940B800),            # ldr w0, [x0, #0xb8]
+                       (impl + "20getCurrentBrightnessEv", 0xF942CC08),              # ldr x8, [x0, #0x598]
+                       (impl + "27updateHBMOverlayAlphaLockedEi", 0x52824C08)):      # mov w8, #0x1260
+        at = where[func][4] - text[3] + text[4] if func in where else 0
+        if not at or code not in struct.unpack_from("<32I", d, at):
+            die(f"libmisurfaceflinger.so: {func} khác bản đã kiểm tra")
+    ready, size = spots[".text.ready"]
+    body = bytes(d[ready - text[3] + text[4]:ready - text[3] + text[4] + size])
+    call = struct.pack("<2I", 0xF942C116, 0x910482C0)   # ldr x22, [x8, #0x580] ; add x0, x22, #0x120
+    if call not in body or struct.pack("<I", 0xF9405268) not in body or struct.pack("<I", 0xB9008E60) not in body:
+        die("libmisurfaceflinger.so: readyToRun khác bản đã kiểm tra")
+
+    # hàm thư viện: ô GOT của từng mục PLT -> tên
+    rela = sec[name.index(".rela.plt")]
+    got = {}
+    for x in range(rela[4], rela[4] + rela[5], 24):
+        slot, info, _ = struct.unpack_from("<QQq", d, x)
+        got[slot] = symname(info >> 32)
+    imports, start = {}, None
+    for x in range(plt[4], plt[4] + plt[5], 4):
+        insn, = struct.unpack_from("<I", d, x)
+        va = x - plt[4] + plt[3]
+        if insn & 0x9F00001F == 0x90000010:                      # adrp x16
+            start = va
+            page = (insn >> 5 & 0x7FFFF) << 2 | insn >> 29 & 3
+            page = (va >> 12) + (page - (1 << 21) if page >> 20 else page) << 12
+        elif start and insn & 0xFFC003FF == 0xF9400211:          # ldr x17, [x16, #n]
+            slot = page + (insn >> 10 & 0xFFF) * 8
+            if slot in got:
+                prev, = struct.unpack_from("<I", d, x - 8)
+                imports[got[slot]] = start - 4 if prev == 0xD503245F else start   # bti c
+            start = None
+
+    # xếp các phần của lockdim.o vào đúng chỗ hai hàm cũ
+    osec, oname = elf_sections(o)
+    place, room = {}, {k: [va, va + n] for k, (va, n) in spots.items()}
+    for section, home in ((".text.ready", ".text.ready"), (".text.loop", ".text.loop"), (".text", ".text.ready"),
+                          (".rodata", ".text.ready"), (".rodata.str1.1", ".text.ready")):
+        i = oname.index(section)
+        va = room[home][0] + 3 & ~3
+        place[i], room[home][0] = va, va + osec[i][5]
+        if room[home][0] > room[home][1]:
+            die("lockdim.o to hơn hàm nó thay")
+    if any(s[2] & 2 and s[5] and i not in place and oname[i] != ".note.gnu.property" for i, s in enumerate(osec)):
+        die("lockdim.o có phần chưa được xếp chỗ")
+    for va, n in spots.values():        # phần mã cũ không dùng nữa: brk #1
+        at = va - text[3] + text[4]
+        d[at:at + n] = struct.pack("<I", 0xD4200020) * (n // 4)
+    for i, va in place.items():
+        at = va - text[3] + text[4]
+        d[at:at + osec[i][5]] = o[osec[i][4]:osec[i][4] + osec[i][5]]
+    symtab = next(s for s in osec if s[1] == 2)
+    names = osec[symtab[6]][4]
+    for s in osec:
+        if s[1] != 4:
+            continue
+        for x in range(s[4], s[4] + s[5], 24):
+            off, info, add = struct.unpack_from("<QQq", o, x)
+            n, _, _, shndx, value, _ = struct.unpack_from("<IBBHQQ", o, symtab[4] + 24 * (info >> 32))
+            if shndx:
+                to = place[shndx] + value + add
+            else:
+                want = o[names + n:o.index(0, names + n)].decode()
+                if want not in imports:
+                    die(f"libmisurfaceflinger.so không gọi {want}")
+                to = imports[want] + add
+            va = place[s[7]] + off
+            at, kind, step = va - text[3] + text[4], info & 0xFFFFFFFF, to - va
+            insn, = struct.unpack_from("<I", d, at)
+            if kind in (282, 283) and not step & 3 and abs(step) < 1 << 27:      # JUMP26, CALL26
+                insn |= step >> 2 & 0x3FFFFFF
+            elif kind == 274 and abs(step) < 1 << 20:                             # ADR_PREL_LO21
+                insn |= (step & 3) << 29 | (step >> 2 & 0x7FFFF) << 5
+            else:
+                die(f"lockdim.o có kiểu nối {kind} chưa hỗ trợ")
+            struct.pack_into("<I", d, at, insn)
+    with open(lib + ".tmp", "wb") as f:
+        f.write(d)
+    shutil.copymode(lib, lib + ".tmp")
+    os.replace(lib + ".tmp", lib)
+    log("màn hình khoá: độ sáng theo đúng thanh kéo")
+
+
+def brightness_scale():
+    """HyperOS 4 chia thanh độ sáng thành 16383 nấc, overlay của HyperOS 3 còn ghi 4095. Thanh trong Cài đặt
+    vì thế chỉ chạy được một phần tư đầu và đứng ở mức tối đa khi trung tâm điều khiển mới ở giữa."""
+    apk = f"{T}/product/overlay/CasAndroidHardware.apk"
+    with open(apk, "rb") as f:
+        a = bytearray(f.read())
+    with zipfile.ZipFile(apk) as z:
+        info = z.getinfo("resources.arsc")
+        d = bytearray(z.read(info))
+    if info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 8:
+        die("resources.arsc của CasAndroidHardware không còn nằm nguyên trong APK")
+    name = "config_screenBrightnessSetting{}_hyper"
+    want = {name.format("Maximum"): (4095, 16383), name.format("Default"): (615, 2460),
+            name.format("Minimum"): (8, 32), "config_screenBrightnessDim_hyper": (8, 32)}
+    at = 12 + struct.unpack_from("<I", d, 16)[0]
+    if struct.unpack_from("<H", d, at)[0] != 0x200:
+        die("CasAndroidHardware không đúng dạng đã kiểm tra")
+    keys = at + struct.unpack_from("<I", d, at + 276)[0]
+    head, _, count = struct.unpack_from("<HII", d, keys + 2)
+    flags, start = struct.unpack_from("<II", d, keys + 16)
+    if not flags & 0x100:
+        die("CasAndroidHardware: bảng tên không phải UTF-8")
+    index = {}
+    for i in range(count):
+        p = keys + start + struct.unpack_from("<I", d, keys + head + 4 * i)[0]
+        index[bytes(d[p + 2:p + 2 + d[p + 1]]).decode()] = i     # tên nào cũng ngắn hơn 128 ký tự
+    for key, (old, new) in want.items():
+        # mục số nguyên: cỡ 8, cờ, tên, cỡ 8, 0, kiểu 0x10 (hệ mười), giá trị
+        hits = [m.start() for flag in range(8) for m in re.finditer(
+            re.escape(struct.pack("<HHIHBBI", 8, flag, index.get(key, 1 << 31), 8, 0, 0x10, old)), d)]
+        if len(hits) != 1:
+            die(f"CasAndroidHardware: {key} có {len(hits)} chỗ bằng {old}, phải là 1")
+        struct.pack_into("<I", d, hits[0] + 12, new)
+    extra = sum(struct.unpack_from("<HH", a, info.header_offset + 26))
+    begin = info.header_offset + 30 + extra
+    a[begin:begin + len(d)] = d
+    crc = struct.pack("<I", zlib.crc32(d))
+    a[info.header_offset + 14:info.header_offset + 18] = crc
+    p = struct.unpack_from("<I", a, a.rfind(b"PK\5\6") + 16)[0]
+    while a[p:p + 4] == b"PK\1\2":
+        if struct.unpack_from("<I", a, p + 42)[0] == info.header_offset:
+            a[p + 16:p + 20] = crc
+        p += 46 + sum(struct.unpack_from("<HHH", a, p + 28))
+    with open(apk + ".tmp", "wb") as f:
+        f.write(a)
+    shutil.copymode(apk, apk + ".tmp")
+    os.replace(apk + ".tmp", apk)
+    log("thanh độ sáng trong Cài đặt dùng cùng thang với trung tâm điều khiển")
+
+
 def framework():
     # Vendor đặt biến thể codec trong init.qcom.early_boot.sh, lúc zygote đã chạy.
     # Đặt sẵn đúng giá trị đó để không phụ thuộc thứ tự: zygote dừng nếu
@@ -1228,4 +1397,6 @@ boot()
 ai()
 other_chips()
 compositor()
+lock_dim()
+brightness_scale()
 framework()
