@@ -478,6 +478,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     if (face && !person) reach(M, P, Y, B, R, W, H);
     if (area < (face ? .0005 : .003)) return 0;
     const Plane P0 = ai ? layer(ai + 256 * 256, W, H) : Plane(N, 0.f);   // da mặt
+    const Plane P0body = person ? P : Plane();   // P được dùng lại ở dưới
     // Mặt nạ mềm, bám mép theo ảnh sáng (guided filter).
     {
         const int r = 4;
@@ -492,8 +493,23 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         box(IP, W, H, r); box(II, W, H, r);
         for (size_t k = 0; k < N; k++) M[k] = std::clamp(IP[k] * Y[k] + II[k], 0.f, 1.f) * step(M[k] + P[k], .15f, .7f);
     }
-    if (!person && ai) border(M, Y, B, R, W, H);
     const int s = std::max(W, H);
+    if (!person && ai) border(M, Y, B, R, W, H);
+    if (person) {
+        // Chỗ mạng không nhận là da mà màu kéo vào (tường qua kẽ tóc, cổ áo kem sát vai): phải giống hẳn mảng da
+        // chắc chắn ngay cạnh nó mới giữ, không thì thành viền sáng.
+        Plane sure(N);
+        for (size_t k = 0; k < N; k++) sure[k] = step(P0body[k], .8f, .95f);
+        const int r = std::max(3, s / 45);
+        const Plane y = smooth(Y, sure, W, H, r), b = smooth(B, sure, W, H, r), c = smooth(R, sure, W, H, r);
+        box(sure, W, H, r);
+        for (size_t k = 0; k < N; k++) {
+            const float doubt = 1 - step(P0body[k], .35f, .7f);
+            if (doubt <= 0 || M[k] <= 0) continue;
+            const float far = std::hypot(B[k] - b[k], R[k] - c[k]) * 150 / std::max(y[k], 50.f) + .22f * std::fabs(Y[k] - y[k]) * 150 / std::max(y[k], 50.f);
+            M[k] *= 1 - doubt * std::max(step(far, 4, 9), 1 - step(sure[k], .01f, .05f));   // quanh đó không có da thì cũng bỏ
+        }
+    }
     // Vân da còn lại sau bộ làm đẹp gốc và lọc nhiễu, và độ chênh sáng tối của khối mặt. Da đã phẳng
     // như sáp thì không làm mịn nữa mà trả lại vân nhẹ; mặt đã bẹt thì làm khối rõ hơn thay vì dịu đi.
     float thin = 0, grain = 0, flat = 0;

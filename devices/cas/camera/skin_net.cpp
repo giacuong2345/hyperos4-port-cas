@@ -117,6 +117,23 @@ int SkinMask(const uint8_t *yp, int ys, const uint8_t *uv, int uvs, int w, int h
             o[1] = std::clamp(Y - .344f * B - .714f * R, 0.f, 255.f) / 255;
             o[2] = std::clamp(Y + 1.772f * B, 0.f, 255.f) / 255;
         }
+    // Mạng học trên ảnh đủ sáng: ảnh tối, ám đèn thì nó phân vân, da lem ra tường và lỗ chỗ trên tay. Chỉ bản đưa
+    // cho mạng được làm sáng và gỡ bớt ám, ảnh thật không đổi.
+    {
+        float top[3];
+        std::vector<float> v(PIX);
+        for (int c = 0; c < 3; c++) {
+            for (int k = 0; k < PIX; k++) v[k] = rgb[k * 3 + c];
+            std::nth_element(v.begin(), v.begin() + PIX * 95 / 100, v.end());
+            top[c] = std::max(v[PIX * 95 / 100], .05f);
+        }
+        const float all = std::max({top[0], top[1], top[2]}), gain = std::clamp(.88f / all, 1.f, 5.f);
+        if (gain > 1.05f)
+            for (int c = 0; c < 3; c++) {
+                const float g = gain * std::min(std::sqrt(all / top[c]), 1.3f);
+                for (int k = 0; k < PIX; k++) rgb[k * 3 + c] = std::min(rgb[k * 3 + c] * g, 1.f);
+            }
+    }
     // Máy cầm dọc thì ảnh trong bộ nhớ nằm ngang, mạng lại chỉ quen người đứng thẳng: thử cả
     // bốn chiều, lấy chiều thấy rõ da mặt nhất.
     int best = -1;
