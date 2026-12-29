@@ -249,7 +249,7 @@ EXPORT void mialgo::SkinBeautifier::setUi9_BeautyParamsValue(bool m, int slim, i
     if (enabled("persist.vendor.camera.cas.skin") && enabled("persist.vendor.camera.cas.touch")) TouchPrepare();
     using Fn = void (*)(SkinBeautifier *, bool, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int);
     // Bộ làm đẹp gốc xoá hết vân da; để nó làm nhẹ, phần da do SkinPass lo.
-    const int own = enabled("persist.vendor.camera.cas.skin") ? (skin + 2) / 4 : skin;
+    const int own = enabled("persist.vendor.camera.cas.skin") ? (skin + 4) / 8 : skin;
     ((Fn)(engine_mark + AT_SET))(this, m, slim, eye, own, a, b, c, d, e, f, g, h, i, j, k, l);
 }
 

@@ -170,14 +170,20 @@ void Settle(const uint8_t *oy, const uint8_t *ouv, const uint8_t *ey, const uint
     for (size_t i = 0; i < N; i++) ha[i] = std::clamp(std::sqrt((hb[i] + .05f) / (ho[i] + .05f)), .25f, 1.f);   // nhánh nét nhẹ tay theo nhánh da
     texture(true);
     blur(ho, g.W, g.H); blur(hb, g.W, g.H);
+    int face = 0;
+    if (ai) for (int k = 0; k < 256 * 256; k++) face += ai[256 * 256 + k] > .6f;
+    const bool person = face > 200;   // có mặt người: giữ vân da nhiều hơn; chỉ có tay chân thì vân thường là đốm do máy làm nét
     double area = 0, twice = 0, before = 0, after = 0, back = 0;
     for (size_t i = 0; i < N; i++) {
         const float r = std::sqrt((hb[i] + .05f) / (ho[i] + .05f)), rough = std::sqrt(ho[i]);
         // Tóc, lông mày vốn đã nhiều nét: đẩy thêm là bết thành mảng sáng tối, nên chỉ cho nhỉnh hơn gốc một chút.
         // Mảnh vân mịn mới cần trả lại; ô có đốm, mép rõ thì phần mất đi chính là thứ muốn bỏ.
-        const float least = .58f * (1 - step(rough, 4, 9)), most = 1.08f + (1 - skin[i]) * (.10f + .55f * (1 - step(rough, 1, 7)));
+        // Ô được nâng sáng nhiều: vân gốc là nhiễu đã bị miết thành vệt, đừng kéo về; tương phản thì được tăng theo độ sáng.
+        const float up = std::max((base[i] + a[i] + b[i] - drop[i]) / std::max(base[i], 20.f), 1.f);
+        const float least = (1 - .95f * step(up, 1.15f, 1.5f)) * (person ? .86f : .58f) * (1 - step(rough, person ? 6 : 4, person ? 13 : 9)), most = 1.08f + (1 - skin[i]) * (.10f + .55f * (1 - step(rough, 1, 7)));
+        const float cap1 = person ? std::max(most, std::min(up, 1.7f)) : most;
         pull[i] = skin[i] * std::max(0.f, least - r);
-        gain[i] = r > most ? most / r : 1;
+        gain[i] = r > cap1 ? cap1 / r : 1;
         if (skin[i] > .5f) {
             area++; twice += std::fabs(drop[i]); before += r; after += r * gain[i] + pull[i]; back += pull[i] > .02f || gain[i] < .98f;
         }

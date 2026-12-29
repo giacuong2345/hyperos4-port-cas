@@ -326,6 +326,61 @@ void even(const Plane &M, const Plane &face, const Plane &L, const Plane &Y, con
             }
     });
 }
+// Phần da khuất sáng hay bị bỏ sót giữa chừng, để lại mảng nâu mép cứng ngay chỗ sáng chuyển sang tối. Từ chỗ chắc
+// là da lan dần ra: bóng đổ chuyển từ từ thì đi qua được, gặp mép thật (tường, váy, tóc) thì dừng.
+void spread(Plane &M, const Plane &P, const Plane &Y, const Plane &B, const Plane &R, int W, int H) {
+    const size_t N = M.size();
+    const int s = std::max(W, H);
+    const float reach = s / 14.f;
+    Plane y(Y), b(B), c(R), sure(N), cost(N);
+    box(y, W, H, 1); box(b, W, H, 1); box(c, W, H, 1);
+    for (size_t k = 0; k < N; k++) { sure[k] = step(M[k], .75f, .95f); cost[k] = M[k] > .75f ? 0 : 9; }
+    Plane wide(P);
+    box(wide, W, H, s / 26);
+    const Plane ys = smooth(Y, sure, W, H, s / 30), bs = smooth(B, sure, W, H, s / 30), cs = smooth(R, sure, W, H, s / 30);
+    // Mỗi bước đi tốn theo quãng đường, và tốn nhiều khi sáng hoặc màu đổi gấp.
+    auto go = [&](size_t k, size_t n) {
+        const float z = 150 / std::clamp(y[k], 40.f, 200.f);
+        const float edge = std::max(0.f, std::fabs(y[k] - y[n]) * z - 2.2f) * .07f + std::max(0.f, (std::fabs(b[k] - b[n]) + std::fabs(c[k] - c[n])) * z - 1.4f) * .16f;
+        // Chỗ mạng nói chắc không phải da thì chỉ lan được một quãng ngắn, mép mờ cũng chặn.
+        const float out = 1 - std::max(step(P[k], .1f, .42f), step(wide[k], .42f, .62f));
+        cost[k] = std::min(cost[k], cost[n] + (1 + 7 * out) / reach + (1 + 3 * out) * edge);
+    };
+    for (int turn = 0; turn < 2; turn++) {
+        for (int v = 0; v < H; v++) for (int u = 0; u < W; u++) { const size_t k = (size_t)v * W + u; if (u) go(k, k - 1); if (v) go(k, k - W); }
+        for (int v = H - 1; v >= 0; v--) for (int u = W - 1; u >= 0; u--) { const size_t k = (size_t)v * W + u; if (u < W - 1) go(k, k + 1); if (v < H - 1) go(k, k + W); }
+    }
+    for (size_t k = 0; k < N; k++) {
+        if (cost[k] >= 1 || M[k] >= 1) continue;
+        // Vẫn phải cùng sắc với da quanh đó; nhạt màu hơn hẳn là vật khác.
+        const float full = std::max(std::hypot(bs[k], cs[k]), 1.f), dim = std::min(Y[k] / std::max(ys[k], 1.f), 1.f);
+        const float along = (B[k] * bs[k] + R[k] * cs[k]) / full, side = (B[k] * cs[k] - R[k] * bs[k]) / full;
+        M[k] = std::max(M[k], (1 - step(cost[k], .45f, 1)) * step(along / (full * dim), .5f, .7f) * (1 - step(std::fabs(side), 5, 9)) * step(dim, .3f, .5f));
+    }
+    // Lỗ thủng nhỏ nằm lọt giữa da mà vẫn cùng sắc da thì lấp luôn.
+    std::vector<uint8_t> seen(N), like(N);
+    for (size_t k = 0; k < N; k++) {
+        const float full = std::max(std::hypot(bs[k], cs[k]), 1.f), z = Y[k] / std::max(ys[k], 1.f);
+        const float along = (B[k] * bs[k] + R[k] * cs[k]) / full, side = (B[k] * cs[k] - R[k] * bs[k]) / full;
+        like[k] = M[k] < .85f && z > .45f && z < 1.12f && along > .6f * full * std::min(z, 1.f) && std::fabs(side) < 7;
+    }
+    std::vector<uint32_t> run;
+    Plane fill(N);
+    for (size_t k0 = 0; k0 < N; k0++) {
+        if (seen[k0] || !like[k0]) continue;
+        flood((uint32_t)k0, W, N, seen, run, [&](size_t n) { return like[n] != 0; });
+        if (run.size() > N / 50) continue;
+        size_t skin = 0, other = 0;
+        for (uint32_t k : run) {
+            const int u = k % W, v = k / W;
+            auto look = [&](bool in, size_t n) { if (in && !like[n]) (M[n] >= .85f ? skin : other)++; };
+            look(u > 0, k - 1); look(u < W - 1, k + 1); look(v > 0, k - W); look(v < H - 1, k + W);
+        }
+        if (skin > 3 * other) for (uint32_t k : run) fill[k] = 1;
+    }
+    box(fill, W, H, 2);
+    for (size_t k = 0; k < N; k++) M[k] = std::max(M[k], step(fill[k], .15f, .6f));
+}
 }  // namespace
 
 float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crFirst, float level,
@@ -336,7 +391,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     const float strength = 1;
     // Tay chân: chân lông, lỗ chân lông bị làm nét thành đốm lem nhem, mắt thường không thấy vậy. Dịu hơn da mặt;
     // sợi lông thật chạy cùng hướng thì bản đồ sợi giữ.
-    float soften = (person ? .12f : .18f) + .36f * level;
+    float soften = person ? .02f + .2f * level : .18f + .36f * level;   // mặt: vân, lỗ chân lông phải còn; áp hai lần ở dưới
     const float dots = person ? 1 : .75f, held = person ? 1 : .85f;
     if (!yp || !uv || w < 256 || h < 256 || ys < w || uvs < w) return 0;
     const int q = std::max(2, std::max(w, h) / 1000 & ~1), W = w / q, H = h / q;   // bản thu nhỏ
@@ -450,7 +505,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     if (person) {
         allow = P;
         box(allow, W, H, std::max(2, std::max(W, H) / 160));
-        for (size_t k = 0; k < N; k++) M[k] *= allow[k] = step(allow[k], .08f, .35f);
+        for (float &v : allow) v = step(v, .08f, .35f);
+        for (size_t k = 0; k < N; k++) M[k] *= allow[k];
     }
     // Chỗ mạng lưỡng lự nằm giữa mảng da (mu bàn tay lạnh màu trước áo trắng) thì theo xung quanh,
     // miễn là vẫn còn sắc da.
@@ -507,10 +563,16 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         for (size_t k = 0; k < N; k++) {
             const float doubt = 1 - step(P0body[k], .35f, .7f);
             if (doubt <= 0 || M[k] <= 0) continue;
-            const float far = std::hypot(B[k] - b[k], R[k] - c[k]) * 150 / std::max(y[k], 50.f) + .22f * std::fabs(Y[k] - y[k]) * 150 / std::max(y[k], 50.f);
+            // Da khuất sáng thì tối hơn, đậm màu hơn mà cùng sắc: vẫn là da. Nhạt màu hơn, sáng hơn, khác sắc mới là
+            // tường, vải.
+            const float full = std::max(std::hypot(b[k], c[k]), 1.f), u = b[k] / full, v = c[k] / full, z = 150 / std::max(y[k], 50.f);
+            const float along = B[k] * u + R[k] * v - full * std::min(Y[k] / std::max(y[k], 1.f), 1.f), side = B[k] * v - R[k] * u;
+            const float shade = step(along, -1.5f, 1.5f) * step(y[k] - Y[k], -4, 6);   // vừa tối hơn vừa đậm hơn: da khuất sáng, hắt đỏ
+            const float far = z * (1 - .65f * shade) * (std::hypot(along > 0 ? .3f * along : along, side) + (Y[k] > y[k] ? .22f : .05f) * std::fabs(Y[k] - y[k]));
             M[k] *= 1 - doubt * std::max(step(far, 4, 9), 1 - step(sure[k], .01f, .05f));   // quanh đó không có da thì cũng bỏ
         }
     }
+    if (person) spread(M, P0body, Y, B, R, W, H);
     // Vân da còn lại sau bộ làm đẹp gốc và lọc nhiễu, và độ chênh sáng tối của khối mặt. Da đã phẳng
     // như sáp thì không làm mịn nữa mà trả lại vân nhẹ; mặt đã bẹt thì làm khối rõ hơn thay vì dịu đi.
     float thin = 0, grain = 0, flat = 0;
@@ -531,7 +593,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         if (nf > 200) {
             const float big = step((float)std::sqrt(size) * q, 180, 520);   // mặt nhỏ thì vân chỉ là nhiễu
             const float left = part(fine, nf, .5f);
-            thin = 1 - step(left, 3, 9);
+            thin = 1 - step(left, 4, 11);
             grain = thin * big * (1 - step(level, .5f, 1));
         }
         const Plane form = smooth(Y, M, W, H, s / 60);
@@ -588,9 +650,14 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             int i = 0;
             while (i < 255 && (c += bright[i]) * 2 < n) i++;
             faceY = (float)i;
-            need = std::clamp((194 - 18 * (1 - step((float)high, 70, 150)) - faceY) * (.82f + .08f * back), 0.f, 50 + 14 * back);
+            need = std::clamp((194 - 28 * (1 - step((float)high, 70, 150)) - faceY) * (.82f + .08f * back), 0.f, 50 + 14 * back);
         }
     }
+    // Ảnh tối: nhiễu đã bị máy miết thành vệt như nét cọ, nâng sáng lên là lộ ra. Càng nâng nhiều thì càng phải xoá vệt
+    // (cả vệt màu) rồi rắc hạt mịn đều thay vào, như ảnh chụp đêm thật.
+    const float murk = person ? step(need / std::max(faceY, 30.f), .2f, .6f) * (1 - step(faceY, 74, 120)) : 0;
+    const float keepHair = held * (1 - .55f * murk), big0 = 5 + 9 * murk, big1 = 12 + 18 * murk;   // vệt nhiễu tối không phải sợi lông
+    soften += (.62f - soften) * murk;
     const float extra = std::clamp((TARGET_Y - mean) * .24f * level, 0.f, 18 * level);
     const float glow = faceY > 0 ? std::max(need, extra) : std::clamp((155 - mean) * .6f, 0.f, 22.f) * back + extra;
     // Cảnh quanh người sáng theo một phần, để mặt không như dán vào ảnh; chỗ đen và chỗ sáng giữ nguyên.
@@ -614,7 +681,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
     for (size_t k = 0; k < N; k++) {
         // Nâng sáng theo tỉ lệ: lông mày, mắt, sợi tóc tối hơn da quanh nó thì nâng ít đi tương
         // ứng nên giữ độ đậm, và không có ngưỡng nào để sinh vệt.
-        const float rel = std::clamp(Y[k] / std::max(yLow[k], 1.f), 0.f, 1.f);
+        const float rel0 = std::clamp(Y[k] / std::max(yLow[k], 1.f), 0.f, 1.f);
+        const float rel = rel0 + (1 - rel0) * .75f * murk * step(rel0, .45f, .7f) * (1 - .6f * hair[k]);   // ảnh tối: đốm nhiễu cũng phải sáng theo da
         // Sáng hơn hẳn da quanh nó là tường, áo trắng nằm sát tay, không phải da.
         const float m = M[k] * strength * step(rel, .2f, .6f) * (1 - step(Y[k] / std::max(yLow[k], 40.f), 1.3f, 1.6f)), lip = L[k];
         // Vết loang cỡ vừa giảm 65%; khối sáng tối lớn (hình dáng tay, mặt) chỉ dịu đi 14%.
@@ -623,11 +691,13 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         // Vùng gần trắng không nâng để khỏi cháy.
         // Phần bóng giữ độ tối: bóng tạo ra khối tay, khối mặt.
         const float lit = step(yLow[k], .5f * mean, 1.02f * mean);
-        const float lift = glow * (open + (1 - open) * lit) * (1 - step(std::max(yLow[k], Y[k]), 185, 238)) * rel * std::sqrt(rel);
+        // Vùng ngả tối (nửa mặt khuất đèn, dưới cằm, cạnh tay) được nâng thêm một chút để sáng chuyển sang tối êm hơn.
+        const float half = person ? step(yLow[k], .35f * mean, .62f * mean) * (1 - step(yLow[k], .78f * mean, 1.12f * mean)) : 0;
+        const float lift = glow * (open + (1 - open) * lit) * (1 + .28f * half) * (1 - step(std::max(yLow[k], Y[k]), 185, 238)) * rel * std::sqrt(rel);
         // Vệt bóng dầu trên trán, mũi, gò má: dịu bớt, vẫn còn độ bóng tự nhiên.
         const float shine = person ? .28f * std::clamp(Y[k] - yLow[k] - 12, 0.f, 40.f) * step(Y[k], 185, 220) : 0;
         // Lông mày, lông tay tối hơn da quanh nó: làm mịn da thì chừa ra.
-        const float fine = Y[k] - yFine[k], far1 = std::fabs(fine), soft = soften * fine * (1 - held * hair[k]) * (1 - (fine < 0 ? dots * step(far1, 4, 10) : step(far1, 9, 20)));
+        const float fine = Y[k] - yFine[k], far1 = std::fabs(fine), soft = soften * fine * (1 - keepHair * hair[k]) * (1 - (fine < 0 ? dots * step(far1, big0 - 1, big1 - 2) : step(far1, 9, 20)));
         // Môi sáng lên ít hơn da để còn độ đậm.
         dY[k] = .6f * lip * lift + m * (lift - soft - shine - (person ? (.1f + .5f * level) * (1 - .6f * flat) * (.4f + .6f * lit) : blot < 0 ? .6f : .3f) * blot -
                                 (.05f * level * lit * (1 - flat) - .24f * flat) * shade);
@@ -636,8 +706,8 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         const float same = 1 - step(std::hypot(eb, er), 2, 11);
         const float blush = person && er < 0 ? .5f : 1;   // má hồng, da ửng thì giữ
         const float out = yLow[k] + dY[k], tint = .2f, all = (.35f + .3f * step(pull, .45f, .7f) + (.65f - .3f * step(pull, .45f, .7f)) * same) * (.45f + .55f * lit) * pull;
-        dB[k] = m * (.55f * same * eb + tint * same * std::max(tone(TONE_B, out) - bLow[k], -4.f) + all * bAll);
-        dR[k] = m * (.55f * same * blush * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 1.f : 12.f) + all * rAll);
+        dB[k] = m * ((.55f + .3f * murk) * same * eb + tint * same * std::max(tone(TONE_B, out) - bLow[k], -4.f) + all * bAll);
+        dR[k] = m * ((.55f + .3f * murk) * same * blush * er + tint * same * std::clamp(tone(TONE_R, out) - rLow[k], -3.f, bGap < 0 ? 1.f : 12.f) + all * rAll);
         if (const float u = mixed * step(lack(k), 5, 11); u > 0) {
             // Còn chừa một phần sắc của ánh sáng để tay không như dán vào ảnh.
             dB[k] += u * (m * (.6f * (.6f * tone(TONE_B, out) - bLoc[k]) + .5f * (bLoc[k] - bMid[k])) - dB[k]);
@@ -662,11 +732,19 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         dR[k] += rest * castR; dB[k] += rest * castB;
         M[k] = std::max(m, .05f * lip);   // môi vẫn được ghi ra, vân gần như nguyên
     }
-    if (person) even(M, P0, L, Y, dY, B, R, dB, dR, W, H);
+    if (person) {
+        even(M, P0, L, Y, dY, B, R, dB, dR, W, H);
+        // Chỗ sáng đã trong mà chỗ tối còn nâu đậm thì nhìn như hai màu da: vùng tối cũng bớt đậm theo.
+        const float some = .24f * step(mean, 80, 130);
+        for (size_t k = 0; k < N; k++) {
+            const float dark = some * M[k] * (1 - L[k]) * (1 - step(yLow[k], .6f * mean, 1.2f * mean));
+            dB[k] -= dark * (bLow[k] + dB[k]); dR[k] -= dark * (rLow[k] + dR[k]);
+        }
+    }
     // Hạt mịn cỡ lỗ chân lông, không đều hướng nào, độ lệch chuẩn 1; chỉ ở kênh sáng.
     const int T = 256;
     Plane pore;
-    if (grain > .02f) {
+    if (grain > .02f || murk > .02f) {
         pore.resize((size_t)T * T);
         uint32_t seed32 = 2463534242u;
         for (float &v : pore) {
@@ -687,7 +765,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
         const float k1 = (float)(1 / std::sqrt(sum / pore.size()));
         for (float &v : pore) v = std::clamp(v * k1, -2.5f, 2.5f);
     }
-    const float regrow = .45f * grain, amount = .5f * grain;
+    const float regrow = .55f * grain * (1 - murk), amount = std::max(.5f * grain, 1.9f * murk);
     // Ghi ra cỡ đầy đủ. Texture = phần chênh giữa điểm ảnh và nền 3x3 điểm thu nhỏ quanh nó.
     rows(h / 2, [&](int r0, int r1) {
         std::vector<int> ix(w); std::vector<float> fx(w);
@@ -695,7 +773,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             const float u = std::clamp((x + .5f) / q - .5f, 0.f, W - 1.001f);
             ix[x] = (int)u; fx[x] = u - ix[x];
         }
-        std::vector<float> lm(W), ld(W), lb(W), lr(W), ly(W), lh(W);
+        std::vector<float> lm(W), ld(W), lb(W), lr(W), ly(W), lh(W), l0(W), l1(W);
         for (int y = r0 * 2; y < r1 * 2; y++) {
             const float v = std::clamp((y + .5f) / q - .5f, 0.f, H - 1.001f);
             const int j = (int)v; const float f = v - j;
@@ -706,6 +784,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
                 ld[x] = dY[a + x] * (1 - f) + dY[b + x] * f;
                 ly[x] = Y[a + x] * (1 - f) + Y[b + x] * f;
                 lh[x] = hair[a + x] * (1 - f) + hair[b + x] * f;
+                l0[x] = B[a + x] * (1 - f) + B[b + x] * f; l1[x] = R[a + x] * (1 - f) + R[b + x] * f;
                 lb[x] = dB[a + x] * (1 - f) + dB[b + x] * f;
                 lr[x] = dR[a + x] * (1 - f) + dR[b + x] * f;
             }
@@ -714,17 +793,19 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             for (int x = 0; x < w; x++) {
                 const int i = ix[x]; const float g = fx[x], m = lm[i] * (1 - g) + lm[i + 1] * g;
                 if (m < .004f) {
-                    if (need > .5f) p[x] = (uint8_t)std::min(p[x] + around[p[x]] + .5f, 255.f);
+                    // Cảnh quanh người cũng được một ít hạt, nếu không người có hạt mà nền thì bẹt.
+                    if (need > .5f) p[x] = (uint8_t)std::clamp(p[x] + around[p[x]] + (murk > .02f ? .55f * amount * step((float)p[x], 14, 60) * (1 - step((float)p[x], 150, 225)) * pore[(size_t)(y & (T - 1)) * T + (x & (T - 1))] : 0) + .5f, 0.f, 255.f);
                     continue;
                 }
                 const float base = ly[i] * (1 - g) + ly[i + 1] * g, t = p[x] - base, e = std::fabs(t);
                 // Vân nhỏ dịu đi hơn nửa nhưng không xoá hẳn để da khỏi như nhựa; mép mạnh giữ nguyên.
                 // Sợi lông là nét tối mảnh trên da, cũng giữ.
-                const float k = regrow * (1 - step(e, 4, 9)) - soften * (1 - held * (lh[i] * (1 - g) + lh[i + 1] * g)) * (1 - (t < 0 ? dots * step(e, 5, 12) : step(e, 10, 22)));
+                const float k = regrow * (1 - step(e, 4, 9)) - soften * (1 - keepHair * (lh[i] * (1 - g) + lh[i + 1] * g)) * (1 - (t < 0 ? dots * step(e, big0, big1) : step(e, 10, 22)));
                 float add = m * k * t;
                 if (!pore.empty()) {
                     // Da ở vùng sáng vừa hiện vân rõ nhất; chỗ bóng và chỗ gần cháy thì ít.
-                    const float mid = step(base, 45, 100) * (1 - .8f * step(base, 185, 235)) * (1 - step(e, 4, 9));
+                    const float seen = base + ld[i] * (1 - g) + ld[i + 1] * g;   // độ sáng sau khi nâng
+                    const float mid = step(seen, 45, 100) * (1 - .8f * step(seen, 185, 235)) * (1 - step(e, 4, 9));
                     add += amount * step(m, .5f, .95f) * mid * pore[(size_t)(y & (T - 1)) * T + (x & (T - 1))];
                 }
                 p[x] = (uint8_t)std::clamp(p[x] + ld[i] * (1 - g) + ld[i + 1] * g + add + (1 - std::min(m, 1.f)) * around[p[x]] + .5f, 0.f, 255.f);
@@ -733,6 +814,12 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             uint8_t *z = uv + (size_t)(y / 2) * uvs;
             for (int x = 0; x + 1 < w; x += 2) {
                 const int i = ix[x]; const float g = fx[x], B1 = lb[i] * (1 - g) + lb[i + 1] * g, R1 = lr[i] * (1 - g) + lr[i + 1] * g;
+                if (murk > .02f) {
+                    const float e = .8f * murk * (lm[i] * (1 - g) + lm[i + 1] * g), v0 = l0[i] * (1 - g) + l0[i + 1] * g + 128, v1 = l1[i] * (1 - g) + l1[i + 1] * g + 128;
+                    z[x + cb] = (uint8_t)std::clamp(z[x + cb] + e * (v0 - z[x + cb]) + B1 + .5f, 0.f, 255.f);
+                    z[x + cr] = (uint8_t)std::clamp(z[x + cr] + e * (v1 - z[x + cr]) + R1 + .5f, 0.f, 255.f);
+                    continue;
+                }
                 z[x + cb] = (uint8_t)std::clamp(z[x + cb] + B1 + .5f, 0.f, 255.f);
                 z[x + cr] = (uint8_t)std::clamp(z[x + cr] + R1 + .5f, 0.f, 255.f);
             }
