@@ -19,9 +19,10 @@ const float TONE_Y[] = {60, 100, 143, 163, 180, 198, 215, 255};
 // là "không đủ trắng"; vẫn trong khoảng da tự nhiên (khoảng 52 tới 55 độ trong CIELAB).
 const float TONE_B[] = {-12.0f, -15.9f, -17.1f, -17.0f, -15.9f, -14.2f, -11.8f, -3.8f};
 const float TONE_R[] = {16.6f, 20.4f, 21.6f, 20.8f, 19.6f, 17.6f, 14.3f, 4.8f};
-// Sắc da chân dung Douyin theo độ sáng (CIELAB: đậm 11 tới 18, quanh 50 độ).
-constexpr float CLEAR_B[] = {-11.0f, -13.5f, -14.8f, -14.4f, -14.0f, -12.8f, -9.5f, -3.4f};
-constexpr float CLEAR_R[] = {15.0f, 17.5f, 19.4f, 19.5f, 19.6f, 18.4f, 14.0f, 4.8f};
+// Sắc da chân dung Douyin theo độ sáng (CIELAB: đậm 11 tới 17, quanh 48 độ), kiểm lại bằng
+// một cặp ảnh trước và sau hậu kỳ của thợ chỉnh ảnh cưới.
+constexpr float CLEAR_B[] = {-8.7f, -11.6f, -12.7f, -12.9f, -12.7f, -11.7f, -9.7f, -3.2f};
+constexpr float CLEAR_R[] = {12.0f, 16.1f, 18.1f, 18.8f, 18.9f, 17.8f, 14.8f, 4.5f};
 float tone(const float *t, float y) {
     int i = 0;
     while (i < 6 && y > TONE_Y[i + 1]) i++;
@@ -268,12 +269,12 @@ void even(const Plane &M, const Plane &face, const Plane &L, const Plane &Y, con
         }
         // Chân dung kiểu Douyin (đo trên mười ảnh mẫu): da trong, trắng hồng, ít vàng cam. Dời cả khuôn mặt một
         // phần về đó, không quá vài mức, nên ai da nâu vẫn ra da nâu; má hồng, son không đổi theo.
-        const float mb = mid(b), mr = mid(r), at = mid(l), some = .7f * step(at, 70, 135) * (1 - step(at, 225, 245));
+        const float mb = mid(b), mr = mid(r), at = mid(l), some = .88f * step(at, 70, 135) * (1 - step(at, 225, 245));
         const float gb = tone(CLEAR_B, at) - tone(TONE_B, at) - mb, gr = tone(CLEAR_R, at) - tone(TONE_R, at) - mr;
         // Da được gỡ vàng thì son cũng bị ám y như vậy, phải gỡ theo, không thì son hồng hoá cam.
         const float tb = some * std::clamp(gb, -2.f, 9.f), tr = some * std::clamp(gr, -5.f, 5.f);
         all.push_back({(float)x, (float)y, size, mb, mr, ux, uy, tb, tr,
-                       .9f * std::clamp(mid(cb) + tb, 0.f, 12.f), .5f * std::clamp(mid(cr) + tr, 0.f, 8.f)});
+                       1.15f * std::clamp(mid(cb) + tb, 0.f, 12.f), .5f * std::clamp(mid(cr) + tr, 0.f, 8.f)});
     }
     if (all.empty()) return;
     std::sort(all.begin(), all.end(), [](const Face &a, const Face &b) { return a.size > b.size; });
@@ -587,7 +588,7 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             int i = 0;
             while (i < 255 && (c += bright[i]) * 2 < n) i++;
             faceY = (float)i;
-            need = std::clamp((189 - 18 * (1 - step((float)high, 70, 150)) - faceY) * (.82f + .08f * back), 0.f, 46 + 18 * back);
+            need = std::clamp((194 - 18 * (1 - step((float)high, 70, 150)) - faceY) * (.82f + .08f * back), 0.f, 50 + 14 * back);
         }
     }
     const float extra = std::clamp((TARGET_Y - mean) * .24f * level, 0.f, 18 * level);
@@ -649,10 +650,11 @@ float SkinPass(uint8_t *yp, int ys, uint8_t *uv, int uvs, int w, int h, bool crF
             const float pale = 1 - step(std::hypot(bLip[k], rLip[k]) / std::max(yLip[k], 40.f), .17f, .25f);   // 1: môi mộc, 0: đã có son
             const float gain = std::min((Y[k] + dY[k]) / std::max(Y[k], 40.f), 1.25f) * (1 + .09f * pale) - 1;
             // Môi mộc nhợt, thâm tím thì dời về hồng san hô, tính theo cả mảng môi để không loang. Đã có son thì giữ
-            // đúng màu son, chỉ gỡ khi ngả hẳn sang tím.
+            // đúng màu son, chỉ gỡ khi ngả hẳn sang tím, và son cam thì nhích nhẹ về hồng đỏ (môi trong bóng thì không, dễ thành tím).
             const float moveR = green * .8f * rGap, moveB = green * .8f * bGap;   // cùng bị đèn ám như da
             const float r1 = rLip[k] + moveR, b1 = bLip[k] + moveB;
-            const float warm = .5f * pale * std::clamp(-.36f * r1 - b1, -12.f, 2 + 5 * green) + .3f * (1 - pale) * std::clamp(-.1f * r1 - b1, -12.f, 0.f);
+            const float warm = .5f * pale * std::clamp(-.29f * r1 - b1, -12.f, 5 + 4 * green)
+                             + (1 - pale) * (.3f * std::clamp(-.1f * r1 - b1, -12.f, 0.f) + .35f * step(yLip[k], 85, 125) * std::clamp(-.32f * r1 - b1, 0.f, 9.f));
             dR[k] += lip * (std::clamp(.6f * gain * R[k], 0.f, 8.f) + moveR);
             dB[k] += lip * (std::clamp(gain * B[k], -6.f, 6.f) + warm + moveB);
         }

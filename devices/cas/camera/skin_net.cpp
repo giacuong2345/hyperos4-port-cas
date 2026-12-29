@@ -162,6 +162,33 @@ int SkinMask(const uint8_t *yp, int ys, const uint8_t *uv, int uvs, int w, int h
                 out[PIX + from(turn, x, y)] = p[FACE];
             }
     }
+    // Mảng rời nhỏ xíu so với người trong ảnh, không phải mặt, là mạng nhầm (một đốm trên tường): bỏ.
+    if (face > 200) {
+        std::vector<int> run, id(PIX, -1);
+        std::vector<std::vector<int>> all;
+        size_t most = 0;
+        for (int k0 = 0; k0 < PIX; k0++) {
+            if (id[k0] >= 0 || out[k0] < .3f) continue;
+            run.assign(1, k0); id[k0] = 1;
+            for (size_t i = 0; i < run.size(); i++) {
+                const int k = run[i], x = k % SIDE, y = k / SIDE;
+                const int near[4] = {x ? k - 1 : -1, x < SIDE - 1 ? k + 1 : -1, y ? k - SIDE : -1, y < SIDE - 1 ? k + SIDE : -1};
+                for (const int n : near) if (n >= 0 && id[n] < 0 && out[n] >= .3f) { id[n] = 1; run.push_back(n); }
+            }
+            most = std::max(most, run.size());
+            all.push_back(run);
+        }
+        for (const auto &a : all) {
+            float top = 0;
+            for (const int k : a) top = std::max(top, out[PIX + k]);
+            if (a.size() >= most / 50 || top >= .5f) continue;
+            for (const int k : a) out[k] = out[PIX + k] = 0;
+            for (const int k : a)   // cả phần mờ quanh nó
+                for (int y = std::max(k / SIDE - 5, 0); y <= std::min(k / SIDE + 5, SIDE - 1); y++)
+                    for (int x = std::max(k % SIDE - 5, 0); x <= std::min(k % SIDE + 5, SIDE - 1); x++)
+                        if (out[y * SIDE + x] < .3f) out[y * SIDE + x] = 0;
+        }
+    }
     LOG("tách da: chiều %d, điểm %.0f, %.0f ms", best * 90, score,
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return score <= 40 ? 0 : face > 200 ? 2 : 1;
