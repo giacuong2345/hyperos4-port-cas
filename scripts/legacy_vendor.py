@@ -1119,13 +1119,17 @@ def other_chips():
                 n += 1
     if not n:
         die("không thấy thư viện QNN HTP, xem lại other_chips()")
+    # Khai với Google Play là máy có NPU của SM8750 (AICore sẽ tìm tải Gemini Nano cho chip đó) và có
+    # trình ảo hoá pKVM. cas không có cả hai.
+    drop(T, "product/etc/sysconfig/google_aicore.xml")
+    drop(T, "product/etc/permissions/features_com.android.virt.xml")
     # VNDK của phiên bản khác với vendor này không ai nạp, chỉ tốn một ổ loop lúc mở máy.
     ver = re.search(r"^ro\.vndk\.version=(\S+)", read(f"{V}/build.prop") + "\n" + read(f"{V}/default.prop"), re.M)[1]
     old = [f for f in sorted(os.listdir(f"{T}/system_ext/apex"))
            if f.startswith("com.android.vndk.v") and not f.startswith(f"com.android.vndk.v{ver}.")]
     for f in old:
         drop(T, f"system_ext/apex/{f}")
-    log(f"bỏ thứ của chip khác: ảnh máy ảo SM8750, {n} tệp QNN cho Hexagon V68+, {', '.join(old) or 'không có VNDK thừa'}")
+    log(f"bỏ thứ của chip khác: ảnh máy ảo SM8750, khai báo AICore và pKVM, {n} tệp QNN cho Hexagon V68+, {', '.join(old) or 'không có VNDK thừa'}")
 
 
 def compositor():

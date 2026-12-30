@@ -257,6 +257,10 @@ def main():
         lost = [n for n in need if not os.path.isfile(f"{vendor}/lib64/{n}")]
         if lost:
             errors.append(f"camera: bộ xoá phông Xiaomi 15 thiếu {', '.join(lost)}")
+    for part in ("product", "system_ext", "system/system", "mi_ext"):
+        for f in glob.glob(f"{tree}/{part}/etc/permissions/*.xml") + glob.glob(f"{tree}/{part}/etc/sysconfig/*.xml"):
+            if re.search(r'"(com\.google\.android\.feature\.AICORE_QC\w*|android\.software\.virtualization_framework)"', read(f)):
+                errors.append(f"{os.path.basename(f)} khai phần cứng cas không có")
     if '"support_hdr_enhance">true' not in read(f"{tree}/product/etc/device_features/cas.xml"):
         errors.append("Thư viện ảnh mất tăng cường HDR")
     fps = re.search(r'name="fpsList">(.*?)</integer-array>', read(f"{tree}/product/etc/device_features/cas.xml"), re.S)
