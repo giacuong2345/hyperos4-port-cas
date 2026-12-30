@@ -262,6 +262,9 @@ def main():
     fps = re.search(r'name="fpsList">(.*?)</integer-array>', read(f"{tree}/product/etc/device_features/cas.xml"), re.S)
     if not fps or re.findall(r"\d+", fps[1]) != ["120", "60"]:
         errors.append("danh sách tần số quét phải đúng hai mức màn hình có: 120 và 60 Hz")
+    for key in ("default", "thermal"):
+        if prop(f"{vendor}/build.prop", f"ro.vendor.fps.switch.{key}") != "true":
+            errors.append(f"thiếu ro.vendor.fps.switch.{key}: khởi động lại là màn hình về 60 Hz")
     if len(glob.glob(f"{tree}/product/priv-app/*ExtraPhoto*")) != 1:
         errors.append("cần đúng một app xoá phông com.miui.extraphoto")
 

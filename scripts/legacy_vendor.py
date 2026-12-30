@@ -961,6 +961,14 @@ def props():
         r"\g<1>        <item>120</item>\n        <item>60</item>\n")
     log("tần số quét: chỉ khai 120 và 60 Hz")
 
+    # Vendor của cas tắt cách đổi tần số quét mới. Khi đó gạt 120 -> 60 -> 120 trong Cài đặt chỉ ép
+    # SurfaceFlinger lên 120 một lần, còn miui_refresh_rate (mức trần được lưu lại) kẹt ở 60, nên cứ
+    # khởi động lại là về 60 Hz. switch.thermal đi kèm để việc giảm tần số khi máy nóng vẫn chạy.
+    if sub(f"{V}/build.prop", r"^#?ro\.vendor\.fps\.switch\.default=.*\n",
+           "ro.vendor.fps.switch.default=true\nro.vendor.fps.switch.thermal=true\n") != 1:
+        die("vendor/build.prop: ro.vendor.fps.switch.default không còn đúng một dòng")
+    log("tần số quét: lưu đúng mức đã chọn, không về 60 Hz sau khi khởi động")
+
 
 def boot():
     """Bỏ các bước khởi động chắc chắn hỏng trên cas."""
