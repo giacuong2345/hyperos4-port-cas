@@ -460,6 +460,10 @@ def fingerprint():
         z.writestr(zipfile.ZipInfo("classes2.dex", (2009, 1, 1, 0, 0, 0)), bytes(dex))
     add_meta(T, jar, "system_file")
     copy_new(f"{B}/{rc}", T, rc, "system_file")
+    # ZygiskNext bám vào mọi app_process do init mở vì tưởng là zygote, làm dịch vụ sập 5 lần trong phút
+    # đầu sau khi mở máy. Mở qua sh thì init không còn chạy thẳng app_process.
+    sub(f"{T}/{rc}", r"^service cas-fod (/system/bin/app_process /system/bin [^\"\n]+)$",
+        r'service cas-fod /system/bin/sh -c "exec \1"')
 
     # luật SELinux riêng của dịch vụ này, giữ nguyên như ROM gốc
     cil = read(f"{B}/system_ext/etc/selinux/system_ext_sepolicy.cil")
@@ -467,6 +471,7 @@ def fingerprint():
              if re.search(r"\bcas_fod(_data_file)?\b", ln)]
     if len(lines) < 20:
         die("không lấy được luật SELinux của cas-fod")
+    lines.append("(allow cas_fod shell_exec (file (entrypoint)))")
     append(f"{T}/system_ext/etc/selinux/system_ext_sepolicy.cil", "\n" + "\n".join(lines) + "\n")
     append(f"{T}/system_ext/etc/selinux/system_ext_file_contexts",
            "\n/data/misc/cas/fod(/.*)? u:object_r:cas_fod_data_file:s0\n")
