@@ -364,8 +364,10 @@ def shutter(t, lens):
 # Lọc nhiễu của ISP rồi làm nét ngay sau đó: ảnh tối bị miết thành vệt, vệt lại được kẻ đậm, nhìn như tranh sơn dầu.
 # Bảng của mỗi bộ chia theo mức khuếch đại cảm biến. Hai bộ lọc giữ nguyên mọi số, chỉ dời ngưỡng: từ mức 2,5 trở lên
 # dùng bảng vốn dành cho mức thấp hơn chừng này lần. Nhiễu còn lại do EnhancePass và SkinPass lọc, chúng biết chừa sợi ra.
+# Chỉ làm cho camera trước. Ống sau để nguyên bản gốc: lọc nhẹ đi thì hạt còn sót bị làm nét, zoom xa phóng to lên thành
+# chấm trắng, chấm đen trên tường và mép răng cưa.
 SHIFT = {"hnr10": (1088, 2.1), "anr10": (48, 1.4)}
-KEEP_SHARP = {"front": .35}     # phần độ nét còn lại ở chỗ tối; ống sau gộp nhiều khung, ít nhiễu hơn nên giữ nhiều hơn
+KEEP_SHARP = .35    # phần độ nét còn lại ở chỗ tối
 
 
 def zones(t, block, rec):
@@ -398,15 +400,15 @@ def denoise(t):
     return moved
 
 
-def calm(t, lens):
+def calm(t):
     """Bớt làm nét ảnh chụp khi tối; đủ sáng (khuếch đại dưới 2) thì gần như không đổi."""
-    keep, n = KEEP_SHARP.get(lens, .5), 0
+    n = 0
     for o, size in zones(t, "asf30", ASF * 4):
         for p in range(o, o + size, ASF * 4):
             v = t.floats(p, 8)
             if any(v[1::2]) or not 1 <= v[4] <= v[6] <= 400 or v[6] > 3 * v[4]:   # vùng phủ mọi mức sáng: để nguyên
                 continue
-            k = 1 - (1 - keep) * step(v[4], 1, 8)
+            k = 1 - (1 - KEEP_SHARP) * step(v[4], 1, 8)
             if k == 1:
                 continue
             n += 1
@@ -433,14 +435,15 @@ def main(folder):
         c, s, e, (x, still) = colour(t), sharpen(t), steady(t, lens), shutter(t, lens)
         m, n = match(t, lens), matrix(t, lens)
         remember(t, lens)
-        h, q = denoise(t), calm(t, lens)
-        if len(h) != len(SHIFT) or not q or not c or not e or not x or not still or len(t.d) != size:
+        h, q = (denoise(t), calm(t)) if lens == "front" else ({}, 0)
+        if lens == "front" and (len(h) != len(SHIFT) or not q) or not c or not e or not x or not still or len(t.d) != size:
             raise SystemExit(f"{path}: không chỉnh được (màu {c}, chống rung {e}, phơi sáng {x}, {still}, lọc nhiễu {h})")
         with open(path + ".new", "wb") as f:
             f.write(t.d)
         os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
         os.replace(path + ".new", path)
-        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng; ảnh: {still} bảng phơi sáng, {sum(h.values())} bảng lọc nhiễu, {q} vùng bớt nét"
+        print(f"video {lens}: {c} bảng màu, {s} bảng nét, {e} bảng chống rung, {x} bảng phơi sáng; ảnh: {still} bảng phơi sáng"
+              + (f", {sum(h.values())} bảng lọc nhiễu, {q} vùng bớt nét" if h else "")
               + (f", {m} bảng màu, {n} ma trận màu" if m else ""))
 
 
