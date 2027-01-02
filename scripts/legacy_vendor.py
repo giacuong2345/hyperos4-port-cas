@@ -1409,14 +1409,17 @@ def framework():
         "audio_hw_extn", "audio_hw_cspl_cal", "msm8974_platform", "hyper_launcher_app", "SkJpegCodec",
         "MiuiSplitInputMethodImpl", "sensors-hal", "flutter", "android_os_HwBinder",
         "vendor.xiaomi.hardware.micharge@1.0-service", "vendor.hardware.vibratorfeature",
-        "vendor.qti.bluetooth@1.0-ibs_handler", "vendor.qti.bluetooth@1.0-wake_lock")))
+        "vendor.qti.bluetooth@1.0-ibs_handler", "vendor.qti.bluetooth@1.0-wake_lock",
+        "DisplayPolicyStubImpl", "UsageStatsService")))
     # hyos_spawner ghi ở từng khung hình của màn hình chính; giữ mức thông tin để còn tra lỗi
     append(prop, "".join(f"log.tag.{t}=I\n" for t in (
         "hyos_spawner", "EventBus", "MI-SF", "VibratorManagerService", "MiuiRefreshRatePolicy",
         "DisplayContentStubImpl", "MulWinSwitchEventController", "MulWinSwitchEventHandler",
         "MulWinSwitchDecorViewModel", "MiuiDecorationDot", "MiuiDecorationController",
         "MiuiFreeformModeGestureHandler", "ActionExecute", "ScrollScenario", "ViewRootImplStubImpl",
-        "UltraFrameworkServiceFactory")))
+        "UltraFrameworkServiceFactory",
+        "WindowManager", "PowerManagerService", "GreezeManager", "AlarmManager",
+        "ExternalInterface")))
     # Ba bộ này báo cùng một cảnh báo vô hại vài lần mỗi giây: nút devfreq chỉ kernel Xiaomi 15 cho
     # system_server đọc (dùng để gửi thống kê), chính sách AI không có việc gì để làm, và bộ xếp hạng
     # tiến trình nói nó dùng cách của AOSP (bản Global không có phần riêng của Xiaomi)
