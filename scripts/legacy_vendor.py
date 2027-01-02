@@ -803,7 +803,18 @@ def speaker():
         add_meta(B, f"{folder}/{x}", "same_process_hal_file")
     os.symlink(link, f"{B}/{folder}/{name}")
     copy_new(src, T, "system_ext/etc/init/cas_speaker.rc", "system_file")
-    log("loa ngoài theo âm sắc Mi 10S, giữ bản gốc để chuyển lại")
+    # dịch vụ báo âm lượng cho DSP
+    jar = "system_ext/framework/cas-loa.jar"
+    if f"CLASSPATH /{jar}\n" not in rc:
+        die("cas_speaker.rc trỏ sai jar")
+    with zipfile.ZipFile(f"{T}/{jar}", "w", zipfile.ZIP_STORED) as z, \
+            open(f"{os.path.dirname(src)}/speakerstep.dex", "rb") as f:
+        z.writestr(zipfile.ZipInfo("classes.dex", (2009, 1, 1, 0, 0, 0)), f.read())
+    os.chmod(f"{T}/{jar}", 0o644)
+    add_meta(T, jar, "system_file")
+    append(f"{T}/system_ext/etc/selinux/system_ext_sepolicy.cil",
+           "\n" + read(f"{os.path.dirname(src)}/cas_loa.cil"))
+    log("loa ngoài theo bộ Harman Kardon của Mi 10S, giữ bản gốc để chuyển lại")
 
 
 def codecs():

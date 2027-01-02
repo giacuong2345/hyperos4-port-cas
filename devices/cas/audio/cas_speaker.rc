@@ -1,4 +1,4 @@
-# Loa ngoài dùng âm sắc của Mi 10S, ghi theo định dạng của cas (scripts/fetch_speaker.py).
+# Loa ngoài dùng bộ Harman Kardon của Mi 10S, ghi theo định dạng của cas (scripts/fetch_speaker.py).
 # Về loa gốc: su -c 'setprop persist.sys.cas.loa_10s 0; reboot' (đổi 0 thành 1 để dùng lại Mi 10S).
 # misound_res.bin là liên kết tới đường dẫn dưới đây. Liên kết chỉ tạo được một lần nên khối sau không có tác
 # dụng khi khối trước đã chạy.
@@ -7,3 +7,20 @@ on load-bpf-programs && property:persist.sys.cas.loa_10s=0
 
 on load-bpf-programs
     symlink /vendor/lib/rfsa/adsp/misound_res_10s.bin /dev/cas_misound.bin
+
+# Báo âm lượng cho DSP chọn mức chỉnh âm. Không có dịch vụ này thì loa chỉ dùng mức thường.
+on property:sys.boot_completed=1
+    start cas_loa
+
+on property:sys.boot_completed=1 && property:persist.sys.cas.loa_10s=0
+    stop cas_loa
+
+# mở qua sh vì ZygiskNext bám vào mọi app_process do init mở thẳng
+service cas_loa /system/bin/sh -c "exec /system/bin/app_process /system/bin --nice-name=cas_loa org.cas.audio.SpeakerStep"
+    class late_start
+    user root
+    group root audio
+    seclabel u:r:cas_loa:s0
+    setenv CLASSPATH /system_ext/framework/cas-loa.jar
+    disabled
+    restart_period 10
